@@ -6,5 +6,9 @@
   "downloadWindows": "https://github.com/Cebirci68/cebirci-pdf/releases/download/cebirci-pdf/Cebirci-PDF-Setup.exe",
   "releasePage": "https://github.com/Cebirci68/cebirci-pdf/releases/latest",
   "repoUrl": "https://github.com/Cebirci68/cebirci-pdf",
-  "updatedAt": "2026-12-25T12:18:52Z"
+  "updatedAt": "2026-12-25T14:02:36Z",
+  "downloadAndroid": "https://github.com/Cebirci68/cebirci-pdf/releases/download/cebirci-pdf/Cebirci-PDF.apk",
+  "androidVersion": "1.2.1",
+  "androidVersionCode": 2,
+  "androidSha256": "a4d84686eb9e10c4f5394b9a64367f70e8b9802d16cae9971a7608db3af13b9e"
 }
