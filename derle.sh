@@ -204,7 +204,7 @@ version = m.group(1) if m else "1.2.0"
 
 data = {
     "version": version,
-    "message": "PDF düzenleme, birebir Word (.docx) dönüştürme, Adobe tarzı metin seçimi, ekran görüntüsü alma ve otomatik güncelleme denetimi.",
+    "message": "PDF düzenleme, birebir Word (.docx) dönüştürme, karakter hassasiyetinde metin seçimi, ekran görüntüsü alma ve otomatik güncelleme denetimi.",
     "downloadLinux": "https://github.com/Cebirci68/cebirci-pdf/releases/download/cebirci-pdf/Cebirci-PDF-Kur.sh",
     "downloadLinuxArchive": "https://github.com/Cebirci68/cebirci-pdf/releases/download/cebirci-pdf/cebirci-pdf-linux.tar.gz",
     "downloadWindows": "https://github.com/Cebirci68/cebirci-pdf/releases/download/cebirci-pdf/Cebirci-PDF-Setup.exe",

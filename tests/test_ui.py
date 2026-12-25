@@ -246,7 +246,21 @@ def run_ui_tests() -> None:
             QTest.qWait(60)
             assert tab.sidebar.isVisible()
 
-            # 9. Sekmeyi kapat -> Hoş geldin ekranı (son dosya kartı görünümü)
+            # 9b. Ardışık güncelleme denetimi (QThread silinmiş nesne çökme regresyon testi)
+            import cebirci_pdf.updater as updater_mod
+            from cebirci_pdf import __version__
+
+            orig_fetch = updater_mod.fetch_update_info
+            updater_mod.fetch_update_info = lambda timeout=8.0: {"version": __version__}
+            try:
+                win._start_update_check(manual=False)
+                QTest.qWait(120)
+                win._start_update_check(manual=False)
+                QTest.qWait(120)
+            finally:
+                updater_mod.fetch_update_info = orig_fetch
+
+            # 10. Sekmeyi kapat -> Hoş geldin ekranı (son dosya kartı görünümü)
             win._close_tab(0)
             QTest.qWait(120)
             assert win.tabs.count() == 0

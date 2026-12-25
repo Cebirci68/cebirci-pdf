@@ -1851,11 +1851,25 @@ class MainWindow(QMainWindow):
             g.x(), g.y(), g.width(), g.height(), self.isMaximized()
         )
         self.state_mgr.save()
+        if self._update_worker is not None:
+            try:
+                if self._update_worker.isRunning():
+                    self._update_worker.setParent(None)
+                    self._update_worker.quit()
+                    self._update_worker.wait(300)
+            except RuntimeError:
+                pass
+            self._update_worker = None
         event.accept()
 
     def _start_update_check(self, manual: bool = False) -> None:
-        if self._update_worker is not None and self._update_worker.isRunning():
-            return
+        if self._update_worker is not None:
+            try:
+                if self._update_worker.isRunning():
+                    return
+            except RuntimeError:
+                self._update_worker = None
+
         worker = UpdateCheckWorker(self)
         self._update_worker = worker
         worker.update_available.connect(self._on_update_available)
@@ -1874,7 +1888,13 @@ class MainWindow(QMainWindow):
                     f"Güncellemeler denetlenemedi:\n{err}",
                 )
             )
-        worker.finished.connect(worker.deleteLater)
+
+        def _cleanup(w: UpdateCheckWorker = worker) -> None:
+            if self._update_worker is w:
+                self._update_worker = None
+            w.deleteLater()
+
+        worker.finished.connect(_cleanup)
         worker.start()
 
     def _on_update_available(self, info: dict[str, Any]) -> None:

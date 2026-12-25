@@ -8,7 +8,7 @@
 
 ### Okuma ve Gezinme
 - **Çoklu Sekme & Kalıcı Durum**: Açtığınız her PDF'in son kaldığınız sayfasını, yakınlaştırma oranını, görünümünü ve yer imlerini hatırlar.
-- **Adobe Reader Tarzı Metin Seçimi**: Karakter düzeyinde metin seçme, çift tıkla kelime / üçlü tıkla satır seçimi, sağ tık menüsünden `Kopyala (Ctrl+C)` ve `Vurgula`.
+- **Karakter Hassasiyetinde Metin Seçimi**: Karakter düzeyinde metin seçme, çift tıkla kelime / üçlü tıkla satır seçimi, sağ tık menüsünden `Kopyala (Ctrl+C)` ve `Vurgula`.
 - **Ekran Görüntüsü (Snapshot) Aracı**: Sayfadan seçtiğiniz alanı `240 DPI` çözünürlükle anında panoya kopyalar veya PNG olarak kaydeder.
 - **Görünüm & Okuma Filtreleri**: Sürekli, Tek Sayfa ve Çift Sayfa düzenleri; Normal, Sepya ve Gece okuma filtreleri; Sunum Modu (`F5`) ve Tam Ekran (`F11`).
 
