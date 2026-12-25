@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="page_bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+    <linearGradient id="red_grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ef4444"/>
+      <stop offset="100%" stop-color="#dc2626"/>
+    </linearGradient>
+    <linearGradient id="c_dark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Beyaz kıvrık köşeli sayfa -->
+  <path d="M26 8 H82 L110 36 V112 C110 116.4 106.4 120 102 120 H26 C21.6 120 18 116.4 18 112 V16 C18 11.6 21.6 8 26 8 Z"
+        fill="url(#page_bg)" stroke="#cbd5e1" stroke-width="2"/>
+
+  <!-- Kıvrık köşe altı hafif gölge -->
+  <path d="M82 36 L110 36 L110 42 L85 42 Z" fill="#0f172a" fill-opacity="0.08"/>
+
+  <!-- Sağ üst kırmızı kıvrık köşe -->
+  <path d="M82 8 V28 C82 32.4 85.6 36 90 36 H110 Z" fill="url(#red_grad)"/>
+
+  <!-- Üst-orta kısımda büyük koyu C -->
+  <path d="M74 36 A18 18 0 1 0 74 62"
+        fill="none" stroke="url(#c_dark)" stroke-width="11" stroke-linecap="round"/>
+
+  <!-- Alt kısımda kırmızı PDF rozeti -->
+  <rect x="28" y="79" width="72" height="28" rx="9" fill="url(#red_grad)"/>
+  <text x="64" y="99" text-anchor="middle"
+        font-family="Noto Sans, Segoe UI, DejaVu Sans, sans-serif"
+        font-weight="800" font-size="19" letter-spacing="1.5" fill="#ffffff">PDF</text>
+</svg>
