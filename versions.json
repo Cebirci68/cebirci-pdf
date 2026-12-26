@@ -1,13 +1,13 @@
 {
   "version": "1.2.0",
-  "message": "PDF & Word görüntüleme, düzenleme, imzalama, kalıcı karartma, Word (.docx) dönüştürme, Türkçe arama, ekran görüntüsü alma ve otomatik güncelleme denetimi.",
+  "message": "PDF düzenleme, birebir Word (.docx) dönüştürme, karakter hassasiyetinde metin seçimi, ekran görüntüsü alma ve otomatik güncelleme denetimi.",
+  "downloadAndroid": "https://github.com/Cebirci68/cebirci-pdf/releases/download/cebirci-pdf/Cebirci_PDF.apk",
   "downloadLinux": "https://github.com/Cebirci68/cebirci-pdf/releases/download/cebirci-pdf/Cebirci-PDF-Kur.sh",
   "downloadLinuxArchive": "https://github.com/Cebirci68/cebirci-pdf/releases/download/cebirci-pdf/cebirci-pdf-linux.tar.gz",
   "downloadWindows": "https://github.com/Cebirci68/cebirci-pdf/releases/download/cebirci-pdf/Cebirci-PDF-Setup.exe",
   "releasePage": "https://github.com/Cebirci68/cebirci-pdf/releases/latest",
   "repoUrl": "https://github.com/Cebirci68/cebirci-pdf",
-  "updatedAt": "2026-12-26T04:46:39Z",
-  "downloadAndroid": "https://github.com/Cebirci68/cebirci-pdf/releases/download/cebirci-pdf/Cebirci_PDF.apk",
+  "updatedAt": "2026-12-26T05:07:15Z",
   "androidVersion": "1.2.15",
   "androidVersionCode": 16,
   "androidSha256": "ca6f7f1dadc36c40bb6730e765d7de00ad78fe9a14754fd9942139e7a511f94b"
