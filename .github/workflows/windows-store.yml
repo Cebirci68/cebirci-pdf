@@ -112,6 +112,23 @@ jobs:
 
           Get-ChildItem -Path "$stageDir\Lib\site-packages" -Recurse -Directory -Filter '__pycache__' | Remove-Item -Recurse -Force
 
+          # Remove unused docx unpacked template ([Content_Types].xml breaks MakeAppx/OPC with 0x8007007b) and C headers
+          $unusedDirs = @(
+            "$stageDir\Lib\site-packages\docx\templates\default-docx-template",
+            "$stageDir\Lib\site-packages\pymupdf\mupdf-devel"
+          )
+          foreach ($ud in $unusedDirs) {
+            if (Test-Path $ud) { Remove-Item -Recurse -Force $ud }
+          }
+
+          # Fail early if any remaining filename contains MSIX-disallowed brackets
+          $badFiles = Get-ChildItem -Path $stageDir -Recurse -File | Where-Object { $_.Name -match '[\[\]]' }
+          if ($badFiles) {
+            Write-Host 'UYARI: MSIX için geçersiz karakterli dosyalar:'
+            $badFiles | ForEach-Object { Write-Host $_.FullName }
+            $badFiles | Remove-Item -Force
+          }
+
           # Copy MSVC runtime DLLs beside pythonw.exe
           $crtDlls = @(
             'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll',
@@ -164,7 +181,7 @@ jobs:
           }
           $outMsix = "$distDir\Cebirci-PDF-$appVer-x64.msix"
           Write-Host "MSIX paketleniyor: $outMsix ($($makeAppx.FullName))"
-          & $makeAppx.FullName pack /d $stageDir /p $outMsix /o
+          & $makeAppx.FullName pack /d $stageDir /p $outMsix /o /v
           if ($LASTEXITCODE -ne 0) { throw 'makeappx.exe başarısız oldu.' }
 
           Get-Item $outMsix | Format-List FullName, Length
