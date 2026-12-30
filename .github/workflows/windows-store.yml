@@ -1,0 +1,177 @@
+name: Build Microsoft Store MSIX
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-store-msix:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build Windows Store MSIX package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # 1. Read and normalize version from cebirci_pdf/__init__.py
+          $initText = Get-Content -Raw -Encoding UTF8 'cebirci_pdf\__init__.py'
+          if ($initText -notmatch '__version__\s*=\s*[''"]([^''"]+)[''"]') {
+            throw 'cebirci_pdf/__init__.py içinde __version__ bulunamadı.'
+          }
+          $rawVer = $Matches[1]
+          $parts = $rawVer.Split('.')
+          if ($parts.Length -eq 1) { $appVer = "$rawVer.0.0" }
+          elseif ($parts.Length -eq 2) { $appVer = "$rawVer.0" }
+          else { $appVer = ($parts[0..2] -join '.') }
+          Write-Host "Cebirci PDF sürüm: $rawVer -> $appVer"
+
+          $stageDir = 'windows\build\msix_stage'
+          $buildDir = 'windows\build'
+          $distDir = 'dist'
+          if (Test-Path $buildDir) { Remove-Item -Recurse -Force $buildDir }
+          if (Test-Path $distDir) { Remove-Item -Recurse -Force $distDir }
+          New-Item -ItemType Directory -Force -Path "$stageDir\Lib\site-packages", $distDir | Out-Null
+
+          # 2. Download and extract Python 3.12.9 Embeddable x64
+          $embedUrl = 'https://www.python.org/ftp/python/3.12.9/python-3.12.9-embed-amd64.zip'
+          $embedZip = "$buildDir\python-3.12.9-embed-amd64.zip"
+          Write-Host 'Python 3.12.9 Embeddable indiriliyor...'
+          Invoke-WebRequest -Uri $embedUrl -OutFile $embedZip
+          Expand-Archive -Path $embedZip -DestinationPath $stageDir -Force
+          Remove-Item -Force $embedZip
+
+          # 3. Write python312._pth
+          @"
+          python312.zip
+          .
+          Lib\site-packages
+          import site
+          "@ | Set-Content -Encoding ASCII "$stageDir\python312._pth"
+
+          # 4. Install dependencies into stage
+          Write-Host 'Python bağımlılıkları kuruluyor...'
+          python -m pip install --no-cache-dir --target "$stageDir\Lib\site-packages" PyQt6 "pymupdf<2" python-docx openpyxl pillow
+          if ($LASTEXITCODE -ne 0) { throw 'pip install başarısız oldu.' }
+
+          # 5. Prune unused PyQt6 / Qt6 files (same as windows/build_windows.sh)
+          $pyqtDir = "$stageDir\Lib\site-packages\PyQt6"
+          Get-ChildItem -Path $pyqtDir -Recurse -Filter '*.pyi' -File | Remove-Item -Force
+          foreach ($sub in @('bindings', 'uic', 'Qt6\qml', 'Qt6\resources')) {
+            $p = Join-Path $pyqtDir $sub
+            if (Test-Path $p) { Remove-Item -Recurse -Force $p }
+          }
+
+          $keepPyd = @(
+            'QtCore.pyd', 'QtGui.pyd', 'QtWidgets.pyd', 'QtSvg.pyd',
+            'QtSvgWidgets.pyd', 'QtPrintSupport.pyd', 'QtNetwork.pyd'
+          )
+          Get-ChildItem -Path $pyqtDir -Filter '*.pyd' -File | Where-Object {
+            ($keepPyd -notcontains $_.Name) -and ($_.Name -notlike 'sip*.pyd')
+          } | Remove-Item -Force
+
+          $keepQtDll = @(
+            'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6Svg.dll',
+            'Qt6SvgWidgets.dll', 'Qt6PrintSupport.dll', 'Qt6Network.dll'
+          )
+          Get-ChildItem -Path "$pyqtDir\Qt6\bin" -Filter 'Qt6*.dll' -File | Where-Object {
+            $keepQtDll -notcontains $_.Name
+          } | Remove-Item -Force
+
+          foreach ($pat in @('avcodec-*.dll', 'avformat-*.dll', 'avutil-*.dll', 'swresample-*.dll', 'swscale-*.dll')) {
+            Get-ChildItem -Path "$pyqtDir\Qt6\bin" -Filter $pat -File -ErrorAction SilentlyContinue | Remove-Item -Force
+          }
+
+          $keepPlugins = @('platforms', 'styles', 'imageformats', 'iconengines', 'printsupport', 'tls', 'networkinformation')
+          Get-ChildItem -Path "$pyqtDir\Qt6\plugins" -Directory | Where-Object {
+            $keepPlugins -notcontains $_.Name
+          } | Remove-Item -Recurse -Force
+
+          $trDir = "$pyqtDir\Qt6\translations"
+          if (Test-Path $trDir) {
+            $keepQm = @('qtbase_tr.qm', 'qt_tr.qm', 'qtbase_en.qm', 'qt_en.qm')
+            Get-ChildItem -Path $trDir -File | Where-Object {
+              $keepQm -notcontains $_.Name
+            } | Remove-Item -Force
+          }
+
+          Get-ChildItem -Path "$stageDir\Lib\site-packages" -Recurse -Directory -Filter '__pycache__' | Remove-Item -Recurse -Force
+
+          # Copy MSVC runtime DLLs beside pythonw.exe
+          $crtDlls = @(
+            'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll',
+            'msvcp140_atomic_wait.dll', 'msvcp140_codecvt_ids.dll',
+            'vcruntime140.dll', 'vcruntime140_1.dll', 'vcruntime140_threads.dll',
+            'concrt140.dll'
+          )
+          foreach ($dll in $crtDlls) {
+            $src = Join-Path "$pyqtDir\Qt6\bin" $dll
+            if (Test-Path $src) { Copy-Item -Force $src (Join-Path $stageDir $dll) }
+          }
+
+          # 6. Copy application source files
+          Copy-Item -Recurse -Force 'cebirci_pdf' "$stageDir\cebirci_pdf"
+          Copy-Item -Recurse -Force 'assets' "$stageDir\assets"
+          Copy-Item -Force 'run.py', 'LICENSE', 'THIRD_PARTY_LICENSES.md' "$stageDir\"
+          Get-ChildItem -Path "$stageDir\cebirci_pdf" -Recurse -Directory -Filter '__pycache__' | Remove-Item -Recurse -Force
+
+          # 7. Compile native GUI launcher (CebirciPDF.exe) with MSVC
+          Write-Host 'CebirciPDF.exe derleniyor...'
+          rc.exe /nologo /I assets /fo "$buildDir\launcher.res" windows\launcher.rc
+          if ($LASTEXITCODE -ne 0) { throw 'rc.exe başarısız oldu.' }
+
+          cl.exe /nologo /Os /GS- /c windows\launcher.c /Fo"$buildDir\launcher.obj"
+          if ($LASTEXITCODE -ne 0) { throw 'cl.exe başarısız oldu.' }
+
+          link.exe /nologo /subsystem:windows /entry:entry /nodefaultlib `
+            /out:"$stageDir\CebirciPDF.exe" `
+            "$buildDir\launcher.obj" "$buildDir\launcher.res" kernel32.lib user32.lib
+          if ($LASTEXITCODE -ne 0) { throw 'link.exe başarısız oldu.' }
+
+          # 8. Smoke test imports and precompile .pyc
+          Write-Host 'Bayt kodu ön-derleniyor ve içe aktarma testi yapılıyor...'
+          & "$stageDir\python.exe" -m compileall -q -f "$stageDir\cebirci_pdf" "$stageDir\run.py"
+          if ($LASTEXITCODE -ne 0) { throw 'compileall başarısız oldu.' }
+          & "$stageDir\python.exe" -c "import PyQt6.sip, pymupdf, docx, openpyxl, PIL; print('WIN_IMPORTS_OK')"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows import smoke test başarısız oldu.' }
+
+          # 9. Copy MSIX assets (avoid NTFS case-insensitive nesting into existing assets/) and render AppxManifest.xml
+          Copy-Item -Force 'windows\msix\Assets\*.png' "$stageDir\assets\"
+          $manifest = (Get-Content -Raw -Encoding UTF8 'windows\msix\AppxManifest.xml.template').Replace('__VERSION__', $appVer)
+          Set-Content -Encoding UTF8 "$stageDir\AppxManifest.xml" -Value $manifest
+
+          # 10. Locate makeappx.exe and pack MSIX
+          $makeAppx = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe' |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $makeAppx) {
+            throw 'Windows SDK makeappx.exe bulunamadı.'
+          }
+          $outMsix = "$distDir\Cebirci-PDF-$appVer-x64.msix"
+          Write-Host "MSIX paketleniyor: $outMsix ($($makeAppx.FullName))"
+          & $makeAppx.FullName pack /d $stageDir /p $outMsix /o
+          if ($LASTEXITCODE -ne 0) { throw 'makeappx.exe başarısız oldu.' }
+
+          Get-Item $outMsix | Format-List FullName, Length
+
+      - name: Upload MSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cebirci-pdf-store-msix
+          path: dist/*.msix
+          if-no-files-found: error

@@ -52,6 +52,9 @@ __declspec(dllimport) BOOL __stdcall CreateProcessW(
 );
 __declspec(dllimport) BOOL __stdcall CloseHandle(HANDLE hObject);
 __declspec(dllimport) void __stdcall ExitProcess(unsigned int uExitCode);
+__declspec(dllimport) int __stdcall MessageBoxW(
+    HANDLE hWnd, const WCHAR *lpText, const WCHAR *lpCaption, unsigned int uType
+);
 
 #define BUF_CAP 4096
 #define CMD_CAP 32768
@@ -141,6 +144,12 @@ void entry(void) {
 
     si.cb = (DWORD)sizeof(si);
     if (!CreateProcessW(pythonw_path, cmd_line, 0, 0, 0, 0, 0, 0, &si, &pi)) {
+        MessageBoxW(
+            0,
+            L"Cebirci PDF ba\u015flat\u0131lamad\u0131 (pythonw.exe bulunamad\u0131 veya \u00e7al\u0131\u015ft\u0131r\u0131lamad\u0131).",
+            L"Cebirci PDF",
+            0x00000010U
+        );
         ExitProcess(1);
     }
 

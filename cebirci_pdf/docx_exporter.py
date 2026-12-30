@@ -847,7 +847,7 @@ def _export_exact_mode(
                 is_all_white = all(lo >= 253 for lo, _hi in extrema)
                 if not is_all_white:
                     bio_bg = io.BytesIO()
-                    pil_bg.save(bio_bg, format="PNG", optimize=True)
+                    pil_bg.save(bio_bg, format="JPEG", quality=88, optimize=True)
                     bio_bg.seek(0)
                     r_bg = anchor_p.add_run()
                     r_bg.add_picture(bio_bg, width=Pt(pw), height=Pt(ph))
@@ -1166,30 +1166,35 @@ def _export_flow_fallback(
             except Exception:
                 tables = []
 
+            flow_items: list[tuple[float, str, Any]] = []
             for tbl in tables:
-                table_rects.append(fitz.Rect(tbl.bbox))
-                rows_data = tbl.extract() or []
-                if not rows_data:
-                    continue
-                ncols = max(len(r) for r in rows_data)
-                if ncols <= 0:
-                    continue
-                w_tbl = word_doc.add_table(rows=len(rows_data), cols=ncols)
-                w_tbl.style = "Table Grid"
-                for r_i, row in enumerate(rows_data):
-                    for c_i in range(ncols):
-                        val = row[c_i] if c_i < len(row) and row[c_i] is not None else ""
-                        w_tbl.cell(r_i, c_i).text = str(val).strip()
+                tb = fitz.Rect(tbl.bbox)
+                table_rects.append(tb)
+                flow_items.append((tb.y0, "table", tbl))
 
             segs = _collect_page_segments(page, table_rects)
+            # Yakın satırları akıcı paragraflarda birleştir
+            para_groups: list[list[_SegmentInfo]] = []
             for seg in segs:
-                para = word_doc.add_paragraph()
-                cx = (seg.rect.x0 + seg.rect.x1) / 2.0
-                if abs(cx - pw / 2.0) < pw * 0.12 and seg.rect.x0 > pw * 0.18:
-                    para.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                elif seg.rect.x0 > pw * 0.55:
-                    para.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-                _write_segment_runs(para, seg, seg.rect.x0)
+                if not para_groups:
+                    para_groups.append([seg])
+                    continue
+                prev = para_groups[-1][-1]
+                dy = seg.rect.y0 - prev.rect.y1
+                same_col = abs(seg.rect.x0 - prev.rect.x0) <= 24.0
+                same_fs = abs(seg.font_size - prev.font_size) <= 1.0
+                if (
+                    same_col
+                    and same_fs
+                    and -seg.font_size * 0.3 <= dy <= prev.font_size * 0.75
+                    and not _is_paragraph_break_start(seg.text)
+                ):
+                    para_groups[-1].append(seg)
+                else:
+                    para_groups.append([seg])
+
+            for pg in para_groups:
+                flow_items.append((pg[0].rect.y0, "para", pg))
 
             for info in page.get_images(full=True):
                 xref = int(info[0])
@@ -1203,9 +1208,48 @@ def _export_flow_fallback(
                     pix = _extract_image_pixmap(ndoc, xref, smask=smask)
                     bio = io.BytesIO(pix.tobytes("png"))
                     width_in = max(0.5, min(6.2, rects[0].width / 72.0))
-                    word_doc.add_picture(bio, width=Inches(width_in))
+                    flow_items.append((rects[0].y0, "image", (bio, width_in)))
                 except Exception:
                     pass
+
+            flow_items.sort(key=lambda it: it[0])
+
+            for _y0, kind, payload in flow_items:
+                if kind == "table":
+                    rows_data = payload.extract() or []
+                    if not rows_data:
+                        continue
+                    ncols = max(len(r) for r in rows_data)
+                    if ncols <= 0:
+                        continue
+                    w_tbl = word_doc.add_table(rows=len(rows_data), cols=ncols)
+                    w_tbl.style = "Table Grid"
+                    for r_i, row in enumerate(rows_data):
+                        for c_i in range(ncols):
+                            val = row[c_i] if c_i < len(row) and row[c_i] is not None else ""
+                            w_tbl.cell(r_i, c_i).text = str(val).strip()
+                elif kind == "para":
+                    pg_segs: list[_SegmentInfo] = payload
+                    para = word_doc.add_paragraph()
+                    first_seg = pg_segs[0]
+                    cx = (first_seg.rect.x0 + first_seg.rect.x1) / 2.0
+                    if abs(cx - pw / 2.0) < pw * 0.12 and first_seg.rect.x0 > pw * 0.18:
+                        para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                    elif first_seg.rect.x0 > pw * 0.55:
+                        para.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+                    for s_i, seg in enumerate(pg_segs):
+                        if s_i > 0:
+                            r_sp = para.add_run(" ")
+                            _set_run_font_all_slots(
+                                r_sp,
+                                font_name=seg.spans[0].font_name,
+                                size_pt=seg.font_size,
+                                color_rgb=seg.spans[0].color_rgb,
+                            )
+                        _write_segment_runs(para, seg, seg.rect.x0)
+                elif kind == "image":
+                    bio, width_in = payload
+                    word_doc.add_picture(bio, width=Inches(width_in))
         finally:
             ndoc.close()
 

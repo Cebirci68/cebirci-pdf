@@ -1,8 +1,7 @@
-"""assets/cebirci-pdf.svg dosyasından çoklu çözünürlüklü Windows .ico üretir."""
+"""assets/cebirci-pdf.svg ve assets/cebirci-pdf-doc.svg dosyalarından çoklu çözünürlüklü Windows .ico üretir."""
 
 from __future__ import annotations
 
-import io
 import os
 import sys
 from pathlib import Path
@@ -16,12 +15,7 @@ from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import QApplication
 
 
-def main() -> int:
-    app = QApplication(sys.argv)
-    root = Path(__file__).resolve().parents[1]
-    svg_path = root / "assets" / "cebirci-pdf.svg"
-    ico_path = root / "assets" / "cebirci-pdf.ico"
-
+def render_ico(svg_path: Path, ico_path: Path) -> None:
     renderer = QSvgRenderer(str(svg_path))
     sizes = [16, 24, 32, 48, 64, 128, 256]
     pil_images: list[Image.Image] = []
@@ -37,7 +31,6 @@ def main() -> int:
         pil_img = Image.frombytes("RGBA", (sz, sz), raw, "raw", "RGBA")
         pil_images.append(pil_img)
 
-    # Pillow: en büyük görseli başa koyup append_images ile çoklu çözünürlüklü .ico kaydet
     pil_images[-1].save(
         str(ico_path),
         format="ICO",
@@ -45,6 +38,17 @@ def main() -> int:
         append_images=pil_images[:-1],
     )
     print(f"✓ ICO oluşturuldu: {ico_path}")
+
+
+def main() -> int:
+    app = QApplication(sys.argv)
+    assets_dir = Path(__file__).resolve().parents[1] / "assets"
+
+    render_ico(assets_dir / "cebirci-pdf.svg", assets_dir / "cebirci-pdf.ico")
+    doc_svg = assets_dir / "cebirci-pdf-doc.svg"
+    if doc_svg.is_file():
+        render_ico(doc_svg, assets_dir / "cebirci-pdf-doc.ico")
+
     app.quit()
     return 0
 

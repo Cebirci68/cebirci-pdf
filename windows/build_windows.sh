@@ -63,7 +63,7 @@ find "$PYQT_DIR" -maxdepth 1 -type f -name "*.pyd" \
     ! -name "QtSvgWidgets.pyd" \
     ! -name "QtPrintSupport.pyd" \
     ! -name "QtNetwork.pyd" \
-    ! -name "sip.pyd" \
+    ! -name "sip*.pyd" \
     -delete
 
 find "$PYQT_DIR/Qt6/bin" -maxdepth 1 -type f -name "Qt6*.dll" \
@@ -105,6 +105,13 @@ fi
 # Boyutu küçültmek için gereksiz önbellekleri temizle
 find "$STAGE_DIR/Lib/site-packages" -type d -name "__pycache__" -prune -exec rm -rf {} +
 
+# Qt6'nın güncel MSVC runtime DLL'lerini pythonw.exe yanına kopyala (eski Windows 10 System32 çakışmasını önler)
+for crt_dll in msvcp140.dll msvcp140_1.dll msvcp140_2.dll msvcp140_atomic_wait.dll msvcp140_codecvt_ids.dll vcruntime140.dll vcruntime140_1.dll vcruntime140_threads.dll concrt140.dll; do
+    if [[ -f "$PYQT_DIR/Qt6/bin/$crt_dll" ]]; then
+        cp -f "$PYQT_DIR/Qt6/bin/$crt_dll" "$STAGE_DIR/$crt_dll"
+    fi
+done
+
 # Uygulama kaynak dosyalarını kopyala
 cp -r "$PROJECT_DIR/cebirci_pdf" "$STAGE_DIR/"
 cp -r "$PROJECT_DIR/assets" "$STAGE_DIR/"
@@ -116,12 +123,13 @@ find "$STAGE_DIR/cebirci_pdf" -type d -name "__pycache__" -prune -exec rm -rf {}
 # 4b. Yerel Windows GUI başlatıcısı (CebirciPDF.exe) derle
 echo "Yerel Windows başlatıcısı (CebirciPDF.exe) derleniyor..."
 llvm-dlltool -m i386:x86-64 -d "$WIN_DIR/kernel32.def" -l "$WIN_DIR/build/kernel32.lib"
+llvm-dlltool -m i386:x86-64 -d "$WIN_DIR/user32.def" -l "$WIN_DIR/build/user32.lib"
 llvm-rc -I "$PROJECT_DIR/assets" /FO "$WIN_DIR/build/launcher.res" "$WIN_DIR/launcher.rc"
 clang --target=x86_64-pc-windows-msvc -Os -ffreestanding -fno-builtin -fno-stack-protector -mno-stack-arg-probe \
     -c "$WIN_DIR/launcher.c" -o "$WIN_DIR/build/launcher.obj"
 lld-link /subsystem:windows /entry:entry /nodefaultlib \
     /out:"$STAGE_DIR/CebirciPDF.exe" \
-    "$WIN_DIR/build/launcher.obj" "$WIN_DIR/build/launcher.res" "$WIN_DIR/build/kernel32.lib"
+    "$WIN_DIR/build/launcher.obj" "$WIN_DIR/build/launcher.res" "$WIN_DIR/build/kernel32.lib" "$WIN_DIR/build/user32.lib"
 
 if [[ ! -f "$STAGE_DIR/CebirciPDF.exe" ]]; then
     echo "HATA: $STAGE_DIR/CebirciPDF.exe oluşturulamadı!" >&2
@@ -168,17 +176,22 @@ WIN_ISS="$(winepath -w "$WIN_DIR/cebirci-pdf.iss")"
 
 echo "Windows Python 3.12 bayt kodu (.pyc) ön-derleniyor ve içe aktarma testi yapılıyor..."
 wine "$WIN_STAGE\\python.exe" -m compileall -q -f "$WIN_STAGE\\cebirci_pdf" "$WIN_STAGE\\run.py"
-wine "$WIN_STAGE\\python.exe" -c "import pymupdf, docx, openpyxl, PIL; print('WIN_IMPORTS_OK')"
+wine "$WIN_STAGE\\python.exe" -c "import PyQt6.sip, pymupdf, docx, openpyxl, PIL; print('WIN_IMPORTS_OK')"
+compgen -G "$PYQT_DIR/sip*.pyd" >/dev/null || { echo "HATA: Eksik PyQt6 modülü: sip*.pyd" >&2; exit 1; }
+test -f "$STAGE_DIR/msvcp140.dll" || { echo "HATA: Eksik CRT DLL: msvcp140.dll" >&2; exit 1; }
 for req in QtCore.pyd QtGui.pyd QtWidgets.pyd QtSvg.pyd QtPrintSupport.pyd QtNetwork.pyd; do
     test -f "$PYQT_DIR/$req" || { echo "HATA: Eksik PyQt6 modülü: $req" >&2; exit 1; }
 done
 
-echo "Inno Setup ile Cebirci-PDF-Setup.exe derleniyor..."
+APP_VERSION="$("$VENV_PY" -c "import re, pathlib; m = re.search(r'__version__\s*=\s*[\x27\x22]([^\x27\x22]+)[\x27\x22]', pathlib.Path('$PROJECT_DIR/cebirci_pdf/__init__.py').read_text(encoding='utf-8')); print(m.group(1) if m else '1.2.0')")"
+
+echo "Inno Setup ile Cebirci-PDF-Setup.exe (v$APP_VERSION) derleniyor..."
 wine "$ISCC_PATH" \
     "/DSourceDir=$WIN_STAGE" \
     "/DOutputDir=$WIN_OUT" \
     "/DIconPath=$WIN_ICON" \
     "/DLangFile=$LANG_FILE" \
+    "/DAppVersion=$APP_VERSION" \
     "$WIN_ISS"
 
 rm -rf "$WIN_DIR/build"

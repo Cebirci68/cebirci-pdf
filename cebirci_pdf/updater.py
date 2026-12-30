@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import sys
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import QThread, pyqtSignal
@@ -13,6 +16,16 @@ from . import __version__
 
 VERSION_JSON_URL = "https://raw.githubusercontent.com/Cebirci68/cebirci-pdf/main/versions.json"
 RELEASES_LATEST_URL = "https://github.com/Cebirci68/cebirci-pdf/releases/latest"
+STORE_URL = "https://apps.microsoft.com/detail/9NSK8QBHCR0J"
+
+
+def is_windows_store_app() -> bool:
+    """Uygulama Microsoft Store (MSIX / WindowsApps) üzerinden çalışıyorsa True döner."""
+    if sys.platform != "win32":
+        return False
+    exe = os.path.abspath(sys.executable).lower()
+    here = str(Path(__file__).resolve()).lower()
+    return "\\windowsapps\\" in exe or "\\windowsapps\\" in here
 
 
 def parse_version(ver: str) -> tuple[int, ...]:

@@ -41,6 +41,7 @@ class StateManager:
         self.data: dict[str, Any] = {
             "ui_theme": "dark",
             "window_geometry": None,
+            "print_settings": {},
             "recent_files": [],
             "documents": {},
         }
@@ -55,6 +56,8 @@ class StateManager:
             if isinstance(loaded, dict):
                 self.data["ui_theme"] = loaded.get("ui_theme", "dark")
                 self.data["window_geometry"] = loaded.get("window_geometry")
+                ps = loaded.get("print_settings", {})
+                self.data["print_settings"] = ps if isinstance(ps, dict) else {}
                 recent = loaded.get("recent_files", [])
                 self.data["recent_files"] = [r for r in recent if isinstance(r, str)]
                 docs = loaded.get("documents", {})
@@ -93,6 +96,14 @@ class StateManager:
             "h": h,
             "maximized": maximized,
         }
+
+    def get_print_settings(self) -> dict[str, Any]:
+        ps = self.data.get("print_settings")
+        return dict(ps) if isinstance(ps, dict) else {}
+
+    def set_print_settings(self, settings: dict[str, Any]) -> None:
+        self.data["print_settings"] = dict(settings)
+        self.save()
 
     def get_doc_state(self, path: str) -> dict[str, Any]:
         key = canonical_path(path)

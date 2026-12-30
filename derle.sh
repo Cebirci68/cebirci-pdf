@@ -24,6 +24,40 @@ if ! "$VENV_PY" -c "import PyQt6.QtWidgets, PyQt6.QtSvg, pymupdf, docx, openpyxl
     uv pip install --python "$VENV_PY" --reinstall-package pymupdf pymupdf python-docx openpyxl pdf2docx pillow
 fi
 
+# 2b. Otomatik sürüm artırma (atlamak için: SKIP_VERSION_BUMP=1 ./derle.sh)
+if [[ "${SKIP_VERSION_BUMP:-0}" != "1" ]]; then
+    "$VENV_PY" - "$PROJECT_DIR/cebirci_pdf/__init__.py" "$PROJECT_DIR/windows/launcher.rc" <<'PY'
+import re, sys
+from pathlib import Path
+
+init_path = Path(sys.argv[1])
+rc_path = Path(sys.argv[2])
+
+init_text = init_path.read_text(encoding="utf-8")
+m = re.search(r'(__version__\s*=\s*["\'])(\d+\.\d+\.)(\d+)(["\'])', init_text)
+if not m:
+    raise SystemExit("HATA: cebirci_pdf/__init__.py içinde __version__ okunamadı")
+
+new_ver = f"{m.group(2)}{int(m.group(3)) + 1}"
+init_path.write_text(
+    init_text[:m.start()] + f"{m.group(1)}{new_ver}{m.group(4)}" + init_text[m.end():],
+    encoding="utf-8",
+)
+
+if rc_path.is_file():
+    rc_text = rc_path.read_text(encoding="utf-8")
+    comma_ver = new_ver.replace(".", ",") + ",0"
+    dot_ver = new_ver + ".0"
+    rc_text = re.sub(r"(FILEVERSION\s+)\d+,\d+,\d+,\d+", rf"\g<1>{comma_ver}", rc_text)
+    rc_text = re.sub(r"(PRODUCTVERSION\s+)\d+,\d+,\d+,\d+", rf"\g<1>{comma_ver}", rc_text)
+    rc_text = re.sub(r'("FileVersion",\s*)"[^"]+"', rf'\g<1>"{dot_ver}"', rc_text)
+    rc_text = re.sub(r'("ProductVersion",\s*)"[^"]+"', rf'\g<1>"{dot_ver}"', rc_text)
+    rc_path.write_text(rc_text, encoding="utf-8")
+
+print(f"✓ Sürüm artırıldı: v{new_ver}")
+PY
+fi
+
 # 3. Sözdizimi ve otomatik testler
 echo "Python dosyaları derleniyor..."
 "$VENV_PY" -m compileall -q "$PROJECT_DIR/cebirci_pdf" "$PROJECT_DIR/run.py" "$PROJECT_DIR/tests/test_engine.py" "$PROJECT_DIR/tests/test_ui.py"
@@ -41,7 +75,8 @@ QT_QPA_PLATFORM=offscreen "$VENV_PY" "$PROJECT_DIR/run.py" --self-test-ui
 LOCAL_BIN="$HOME/.local/bin"
 LOCAL_APPS="$HOME/.local/share/applications"
 LOCAL_ICONS="$HOME/.local/share/icons/hicolor/scalable/apps"
-mkdir -p "$LOCAL_BIN" "$LOCAL_APPS" "$LOCAL_ICONS" "$SHORTCUTS_DIR"
+LOCAL_MIME_ICONS="$HOME/.local/share/icons/hicolor/scalable/mimetypes"
+mkdir -p "$LOCAL_BIN" "$LOCAL_APPS" "$LOCAL_ICONS" "$LOCAL_MIME_ICONS" "$SHORTCUTS_DIR"
 
 cat > "$LOCAL_BIN/cebirci-pdf" <<EOF
 #!/usr/bin/env bash
@@ -50,6 +85,7 @@ EOF
 chmod +x "$LOCAL_BIN/cebirci-pdf"
 
 cp -f "$PROJECT_DIR/assets/cebirci-pdf.svg" "$LOCAL_ICONS/cebirci-pdf.svg"
+cp -f "$PROJECT_DIR/assets/cebirci-pdf-doc.svg" "$LOCAL_MIME_ICONS/application-pdf.svg"
 
 DESKTOP_CONTENT="[Desktop Entry]
 Type=Application
@@ -73,6 +109,9 @@ chmod +x "$SHORTCUTS_DIR/Cebirci_PDF.desktop"
 
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$LOCAL_APPS" >/dev/null 2>&1 || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
 fi
 
 # 5. yayinlar/cebirci-pdf/ içine evrensel Linux kurulum paketi oluştur
@@ -101,10 +140,12 @@ INSTALL_DIR="$HOME/.local/share/cebirci-pdf"
 LOCAL_BIN="$HOME/.local/bin"
 LOCAL_APPS="$HOME/.local/share/applications"
 LOCAL_ICONS="$HOME/.local/share/icons/hicolor/scalable/apps"
+LOCAL_MIME_ICONS="$HOME/.local/share/icons/hicolor/scalable/mimetypes"
 
 if [[ "${1:-}" == "--kaldir" ]]; then
-    rm -rf "$INSTALL_DIR" "$LOCAL_BIN/cebirci-pdf" "$LOCAL_APPS/cebirci-pdf.desktop" "$LOCAL_ICONS/cebirci-pdf.svg"
+    rm -rf "$INSTALL_DIR" "$LOCAL_BIN/cebirci-pdf" "$LOCAL_APPS/cebirci-pdf.desktop" "$LOCAL_ICONS/cebirci-pdf.svg" "$LOCAL_MIME_ICONS/application-pdf.svg"
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$LOCAL_APPS" >/dev/null 2>&1 || true
+    command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
     echo "✓ Cebirci PDF sistemden kaldırıldı."
     exit 0
 fi
@@ -135,7 +176,7 @@ if [[ ! -f "$ARCHIVE_FILE" ]]; then
     ARCHIVE_FILE="$TMP_ARCHIVE"
 fi
 
-mkdir -p "$INSTALL_DIR" "$LOCAL_BIN" "$LOCAL_APPS" "$LOCAL_ICONS"
+mkdir -p "$INSTALL_DIR" "$LOCAL_BIN" "$LOCAL_APPS" "$LOCAL_ICONS" "$LOCAL_MIME_ICONS"
 tar -xzf "$ARCHIVE_FILE" -C "$INSTALL_DIR"
 
 VENV_PY="$INSTALL_DIR/.venv/bin/python"
@@ -164,6 +205,7 @@ EOF
 chmod +x "$LOCAL_BIN/cebirci-pdf"
 
 cp -f "$INSTALL_DIR/assets/cebirci-pdf.svg" "$LOCAL_ICONS/cebirci-pdf.svg"
+cp -f "$INSTALL_DIR/assets/cebirci-pdf-doc.svg" "$LOCAL_MIME_ICONS/application-pdf.svg"
 
 cat > "$LOCAL_APPS/cebirci-pdf.desktop" <<EOF
 [Desktop Entry]
@@ -182,6 +224,7 @@ EOF
 chmod +x "$LOCAL_APPS/cebirci-pdf.desktop"
 
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$LOCAL_APPS" >/dev/null 2>&1 || true
+command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
 
 echo "✓ Cebirci PDF kuruldu!"
 echo "  Başlatmak için: $LOCAL_BIN/cebirci-pdf (veya uygulama menüsünden 'Cebirci PDF')"
@@ -202,9 +245,18 @@ init_text = Path(sys.argv[1]).read_text(encoding="utf-8")
 m = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']', init_text)
 version = m.group(1) if m else "1.2.0"
 
+versions_path = Path(sys.argv[2])
+existing = {}
+if versions_path.is_file():
+    try:
+        existing = json.loads(versions_path.read_text(encoding="utf-8"))
+    except Exception:
+        existing = {}
+
 data = {
     "version": version,
     "message": "PDF düzenleme, birebir Word (.docx) dönüştürme, karakter hassasiyetinde metin seçimi, ekran görüntüsü alma ve otomatik güncelleme denetimi.",
+    "downloadAndroid": "https://github.com/Cebirci68/cebirci-pdf/releases/download/cebirci-pdf/Cebirci_PDF.apk",
     "downloadLinux": "https://github.com/Cebirci68/cebirci-pdf/releases/download/cebirci-pdf/Cebirci-PDF-Kur.sh",
     "downloadLinuxArchive": "https://github.com/Cebirci68/cebirci-pdf/releases/download/cebirci-pdf/cebirci-pdf-linux.tar.gz",
     "downloadWindows": "https://github.com/Cebirci68/cebirci-pdf/releases/download/cebirci-pdf/Cebirci-PDF-Setup.exe",
@@ -212,7 +264,10 @@ data = {
     "repoUrl": "https://github.com/Cebirci68/cebirci-pdf",
     "updatedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
 }
-Path(sys.argv[2]).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+for k in ("androidVersion", "androidVersionCode", "androidSha256"):
+    if k in existing:
+        data[k] = existing[k]
+versions_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 print(f"✓ versions.json oluşturuldu: v{version}")
 PY
 

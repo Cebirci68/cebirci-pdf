@@ -1,36 +1,55 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="page_bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="100%" stop-color="#f1f5f9"/>
+    <linearGradient id="slate_bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#DCE4F0"/>
     </linearGradient>
-    <linearGradient id="red_grad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#ef4444"/>
-      <stop offset="100%" stop-color="#dc2626"/>
+    <linearGradient id="back_card" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#EF4444"/>
+      <stop offset="100%" stop-color="#B91C1C"/>
     </linearGradient>
-    <linearGradient id="c_dark" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0f172a"/>
-      <stop offset="100%" stop-color="#1e293b"/>
+    <linearGradient id="navy_d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1B3160"/>
+      <stop offset="100%" stop-color="#0E1B38"/>
+    </linearGradient>
+    <linearGradient id="red_badge_d" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#EA3830"/>
+      <stop offset="100%" stop-color="#C81E1E"/>
     </linearGradient>
   </defs>
 
-  <!-- Beyaz kıvrık köşeli sayfa -->
-  <path d="M26 8 H82 L110 36 V112 C110 116.4 106.4 120 102 120 H26 C21.6 120 18 116.4 18 112 V16 C18 11.6 21.6 8 26 8 Z"
-        fill="url(#page_bg)" stroke="#cbd5e1" stroke-width="2"/>
+  <!-- Açık gri-beyaz squircle zemin -->
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#slate_bg)" stroke="#CBD5E1" stroke-width="5"/>
 
-  <!-- Kıvrık köşe altı hafif gölge -->
-  <path d="M82 36 L110 36 L110 42 L85 42 Z" fill="#0f172a" fill-opacity="0.08"/>
+  <!-- Arkada hafif açılı kırmızı ikinci belge kartı (derinlikli yığın) -->
+  <g transform="rotate(-7 256 256)">
+    <rect x="130" y="88" width="242" height="332" rx="24" fill="url(#back_card)" fill-opacity="0.92"/>
+  </g>
 
-  <!-- Sağ üst kırmızı kıvrık köşe -->
-  <path d="M82 8 V28 C82 32.4 85.6 36 90 36 H110 Z" fill="url(#red_grad)"/>
+  <!-- Ön sayfa gölgesi -->
+  <path d="M 164 94 H 308 L 380 166 V 412 A 22 22 0 0 1 358 434 H 164 A 22 22 0 0 1 142 412 V 116 A 22 22 0 0 1 164 94 Z"
+        fill="#0F172A" fill-opacity="0.16"/>
 
-  <!-- Üst-orta kısımda büyük koyu C -->
-  <path d="M74 36 A18 18 0 1 0 74 62"
-        fill="none" stroke="url(#c_dark)" stroke-width="11" stroke-linecap="round"/>
+  <!-- Ön beyaz sayfa -->
+  <path d="M 160 84 H 306 L 378 156 V 402 A 22 22 0 0 1 356 424 H 160 A 22 22 0 0 1 138 402 V 106 A 22 22 0 0 1 160 84 Z"
+        fill="#FFFFFF" stroke="#E2E8F0" stroke-width="3"/>
 
-  <!-- Alt kısımda kırmızı PDF rozeti -->
-  <rect x="28" y="79" width="72" height="28" rx="9" fill="url(#red_grad)"/>
-  <text x="64" y="99" text-anchor="middle"
-        font-family="Noto Sans, Segoe UI, DejaVu Sans, sans-serif"
-        font-weight="800" font-size="19" letter-spacing="1.5" fill="#ffffff">PDF</text>
+  <!-- Kıvrık köşe gölgesi ve kıvrık köşe -->
+  <path d="M 306 156 L 378 156 L 378 169 L 318 169 Z" fill="#0F172A" fill-opacity="0.09"/>
+  <path d="M 306 84 V 138 A 18 18 0 0 0 324 156 H 378 Z" fill="#D4DCE8"/>
+
+  <!-- Koyu lacivert büyük ve kalın C harfi -->
+  <path d="M 298.2 142.6
+           A 72 72 0 1 0 298.2 243.4
+           A 15.5 15.5 0 0 0 275.8 221.6
+           A 41 41 0 1 1 275.8 164.4
+           A 15.5 15.5 0 0 0 298.2 142.6 Z"
+        fill="url(#navy_d)"/>
+
+  <!-- Rozet gölgesi ve kırmızı PDF rozeti -->
+  <rect x="108" y="300" width="304" height="98" rx="28" fill="#7F1D1D" fill-opacity="0.22"/>
+  <rect x="108" y="294" width="304" height="98" rx="28" fill="url(#red_badge_d)"/>
+  <text x="260" y="362" text-anchor="middle"
+        font-family="Noto Sans, DejaVu Sans, Liberation Sans, sans-serif"
+        font-weight="900" font-size="62" letter-spacing="4" fill="#FFFFFF">PDF</text>
 </svg>

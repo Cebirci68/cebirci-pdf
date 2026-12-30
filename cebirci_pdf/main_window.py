@@ -16,10 +16,8 @@ from PyQt6.QtGui import (
     QIcon,
     QIntValidator,
     QKeySequence,
-    QPainter,
     QShortcut,
 )
-from PyQt6.QtPrintSupport import QPrintDialog, QPrinter
 from PyQt6.QtWidgets import (
     QAbstractButton,
     QApplication,
@@ -36,6 +34,7 @@ from PyQt6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QScrollArea,
     QSizePolicy,
     QSplitter,
     QStackedWidget,
@@ -60,9 +59,10 @@ from .dialogs import (
     WelcomeWidget,
 )
 from .icons import get_icon, swatch_icon
+from .print_dialog import CustomPrintDialog
 from .state import StateManager
 from .theme import build_palette, colors, get_stylesheet
-from .updater import RELEASES_LATEST_URL, UpdateCheckWorker
+from .updater import RELEASES_LATEST_URL, UpdateCheckWorker, is_windows_store_app
 
 if TYPE_CHECKING:
     from .canvas import PdfScrollArea
@@ -283,6 +283,7 @@ class PdfDocumentTab(QWidget):
 
     def apply_theme(self, c: dict[str, str]) -> None:
         self.canvas.canvas_bg = QColor(c["canvas_bg"])
+        self.canvas._icon_color = c["icon"]
         self.canvas.update()
         self.sidebar.apply_theme(c)
         self.find_bar.apply_icon_color(c["icon"])
@@ -415,23 +416,29 @@ class PdfDocumentTab(QWidget):
             self._run_search(old_query)
             return
         hit = self._hits[self._hit_idx]
-        if self.engine.replace_text_hit(hit, old_query, new_text):
-            self.canvas.invalidate_overlays()
-            self._on_doc_modified()
-            self._run_search(old_query)
-            self.status_message.emit("Eşleşen metin değiştirildi.")
+        try:
+            if self.engine.replace_text_hit(hit, old_query, new_text):
+                self.canvas.invalidate_overlays()
+                self._on_doc_modified()
+                self._run_search(old_query)
+                self.status_message.emit("Eşleşen metin değiştirildi.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Değiştirme Hatası", f"Metin değiştirilemedi:\n{exc}")
 
     def _replace_all(self, old_query: str, new_text: str) -> None:
         if not old_query.strip():
             return
-        count = self.engine.replace_all_text(old_query, new_text)
-        if count > 0:
-            self.canvas.invalidate_overlays()
-            self._on_doc_modified()
-            self._run_search(old_query)
-            self.status_message.emit(f"{count} adet metin değiştirildi.")
-        else:
-            self.status_message.emit("Değiştirilecek eşleşme bulunamadı.")
+        try:
+            count = self.engine.replace_all_text(old_query, new_text)
+            if count > 0:
+                self.canvas.invalidate_overlays()
+                self._on_doc_modified()
+                self._run_search(old_query)
+                self.status_message.emit(f"{count} adet metin değiştirildi.")
+            else:
+                self.status_message.emit("Değiştirilecek eşleşme bulunamadı.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Değiştirme Hatası", f"Metinler değiştirilemedi:\n{exc}")
 
     def go_to_page(self, page_idx: int) -> None:
         self.canvas.scroll_to_page(page_idx)
@@ -503,39 +510,65 @@ class PdfDocumentTab(QWidget):
 
     # Sayfa işlemleri
     def _rotate_page(self, page_idx: int, delta: int) -> None:
-        self.engine.rotate_page(page_idx, delta)
-        self.canvas.invalidate_overlays()
-        self.canvas.relayout()
-        self._on_doc_modified()
+        try:
+            self.engine.rotate_page(page_idx, delta)
+            self.canvas.invalidate_overlays()
+            self.canvas.relayout()
+            self._on_doc_modified()
+        except Exception as exc:
+            QMessageBox.warning(self, "Sayfa Hatası", f"Sayfa döndürülemedi:\n{exc}")
 
     def _delete_page(self, page_idx: int) -> None:
-        if not self.engine.delete_page(page_idx):
+        if self.engine.page_count <= 1:
             QMessageBox.information(self, "Bilgi", "Belgedeki son sayfa silinemez.")
             return
-        self.canvas.current_page = min(page_idx, self.engine.page_count - 1)
-        self.canvas.invalidate_overlays()
-        self.canvas.relayout()
-        self._on_doc_modified()
+        ans = QMessageBox.question(
+            self,
+            "Sayfayı Sil",
+            f"Sayfa {page_idx + 1} silinecek. Devam edilsin mi?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            if not self.engine.delete_page(page_idx):
+                QMessageBox.information(self, "Bilgi", "Belgedeki son sayfa silinemez.")
+                return
+            self.canvas.current_page = min(page_idx, self.engine.page_count - 1)
+            self.canvas.invalidate_overlays()
+            self.canvas.relayout()
+            self._on_doc_modified()
+        except Exception as exc:
+            QMessageBox.warning(self, "Sayfa Hatası", f"Sayfa silinemedi:\n{exc}")
 
     def _duplicate_page(self, page_idx: int) -> None:
-        self.engine.duplicate_page(page_idx)
-        self.canvas.invalidate_overlays()
-        self.canvas.relayout()
-        self._on_doc_modified()
+        try:
+            self.engine.duplicate_page(page_idx)
+            self.canvas.invalidate_overlays()
+            self.canvas.relayout()
+            self._on_doc_modified()
+        except Exception as exc:
+            QMessageBox.warning(self, "Sayfa Hatası", f"Sayfa çoğaltılamadı:\n{exc}")
 
     def _insert_blank_page(self, page_idx: int) -> None:
-        pos = self.engine.insert_blank_page(page_idx, after=True)
-        self.canvas.invalidate_overlays()
-        self.canvas.relayout()
-        self._on_doc_modified()
-        self.go_to_page(pos)
+        try:
+            pos = self.engine.insert_blank_page(page_idx, after=True)
+            self.canvas.invalidate_overlays()
+            self.canvas.relayout()
+            self._on_doc_modified()
+            self.go_to_page(pos)
+        except Exception as exc:
+            QMessageBox.warning(self, "Sayfa Hatası", f"Boş sayfa eklenemedi:\n{exc}")
 
     def _move_page(self, src_idx: int, dst_idx: int) -> None:
-        self.engine.move_page(src_idx, dst_idx)
-        self.canvas.invalidate_overlays()
-        self.canvas.relayout()
-        self._on_doc_modified()
-        self.go_to_page(dst_idx)
+        try:
+            self.engine.move_page(src_idx, dst_idx)
+            self.canvas.invalidate_overlays()
+            self.canvas.relayout()
+            self._on_doc_modified()
+            self.go_to_page(dst_idx)
+        except Exception as exc:
+            QMessageBox.warning(self, "Sayfa Hatası", f"Sayfa taşınamadı:\n{exc}")
 
     def _export_page_png(self, page_idx: int) -> None:
         default_name = f"{os.path.splitext(os.path.basename(self.engine.path))[0]}_sayfa_{page_idx + 1}.png"
@@ -822,10 +855,19 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"{APP_NAME} v{__version__} hazır.")
 
     def _build_edit_toolbar(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setObjectName("editToolbar")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setFixedHeight(44)
+        scroll.setMinimumWidth(0)
+
         bar = QWidget()
         bar.setObjectName("editToolbar")
         lay = QHBoxLayout(bar)
-        lay.setContentsMargins(10, 5, 10, 5)
+        lay.setContentsMargins(10, 4, 10, 4)
         lay.setSpacing(4)
 
         self.tool_group = QButtonGroup(self)
@@ -895,12 +937,13 @@ class MainWindow(QMainWindow):
         self.width_spin.setRange(1.0, 16.0)
         self.width_spin.setDecimals(1)
         self.width_spin.setValue(2.5)
-        self.width_spin.setSuffix(" px")
+        self.width_spin.setSuffix(" pt")
         self.width_spin.setToolTip("Çizgi kalınlığı")
         self.width_spin.valueChanged.connect(self._on_stroke_width_changed)
         lay.addWidget(self.width_spin)
 
-        return bar
+        scroll.setWidget(bar)
+        return scroll
 
     def _build_more_menu(self) -> QMenu:
         menu = QMenu(self)
@@ -1034,6 +1077,7 @@ class MainWindow(QMainWindow):
             tab.canvas.read_mode = "text_select"
         tab.canvas.tool_color = self._tool_color
         tab.canvas.stroke_width = float(self.width_spin.value())
+        tab.canvas.fill_shape = self.fill_shape_btn.isChecked()
         checked_btn = self.tool_group.checkedButton()
         tool_id = str(checked_btn.property("tool_id")) if checked_btn else "select_edit"
         tab.canvas.set_active_tool(tool_id)
@@ -1430,16 +1474,19 @@ class MainWindow(QMainWindow):
         txt = dlg.text_edit.text().strip()
         if not txt:
             return
-        n = tab.engine.add_watermark(
-            txt,
-            font_size=float(dlg.size_spin.value()),
-            color_rgb=tuple(dlg.color_combo.currentData()),
-            opacity=float(dlg.opacity_spin.value()) / 100.0,
-            angle=float(dlg.angle_combo.currentData()),
-        )
-        tab.canvas.invalidate_overlays()
-        tab._on_doc_modified()
-        self.statusBar().showMessage(f"{n} sayfaya filigran eklendi.", 4000)
+        try:
+            n = tab.engine.add_watermark(
+                txt,
+                font_size=float(dlg.size_spin.value()),
+                color_rgb=tuple(dlg.color_combo.currentData()),
+                opacity=float(dlg.opacity_spin.value()) / 100.0,
+                angle=float(dlg.angle_combo.currentData()),
+            )
+            tab.canvas.invalidate_overlays()
+            tab._on_doc_modified()
+            self.statusBar().showMessage(f"{n} sayfaya filigran eklendi.", 4000)
+        except Exception as exc:
+            QMessageBox.warning(self, "Filigran Hatası", f"Filigran eklenemedi:\n{exc}")
 
     def _add_page_numbers(self) -> None:
         tab = self.current_tab()
@@ -1448,15 +1495,18 @@ class MainWindow(QMainWindow):
         dlg = PageNumberDialog(tab.engine.page_count, self)
         if dlg.exec() != dlg.DialogCode.Accepted:
             return
-        n = tab.engine.add_page_numbers(
-            position=str(dlg.pos_combo.currentData()),
-            fmt=str(dlg.fmt_combo.currentData()),
-            start_num=int(dlg.start_spin.value()),
-            font_size=float(dlg.size_spin.value()),
-        )
-        tab.canvas.invalidate_overlays()
-        tab._on_doc_modified()
-        self.statusBar().showMessage(f"{n} sayfaya sayfa numarası eklendi.", 4000)
+        try:
+            n = tab.engine.add_page_numbers(
+                position=str(dlg.pos_combo.currentData()),
+                fmt=str(dlg.fmt_combo.currentData()),
+                start_num=int(dlg.start_spin.value()),
+                font_size=float(dlg.size_spin.value()),
+            )
+            tab.canvas.invalidate_overlays()
+            tab._on_doc_modified()
+            self.statusBar().showMessage(f"{n} sayfaya sayfa numarası eklendi.", 4000)
+        except Exception as exc:
+            QMessageBox.warning(self, "Sayfa Numarası Hatası", f"Sayfa numarası eklenemedi:\n{exc}")
 
     def _step_find(self, delta: int) -> None:
         tab = self.current_tab()
@@ -1487,19 +1537,29 @@ class MainWindow(QMainWindow):
 
     def _undo(self) -> None:
         tab = self.current_tab()
-        if tab and tab.engine.undo():
-            tab.canvas.invalidate_overlays()
-            tab.canvas.relayout()
-            tab._on_doc_modified()
-            self.statusBar().showMessage("Son işlem geri alındı.", 3000)
+        if not tab:
+            return
+        try:
+            if tab.engine.undo():
+                tab.canvas.invalidate_overlays()
+                tab.canvas.relayout()
+                tab._on_doc_modified()
+                self.statusBar().showMessage("Son işlem geri alındı.", 3000)
+        except Exception as exc:
+            QMessageBox.warning(self, "Geri Al Hatası", f"İşlem geri alınamadı:\n{exc}")
 
     def _redo(self) -> None:
         tab = self.current_tab()
-        if tab and tab.engine.redo():
-            tab.canvas.invalidate_overlays()
-            tab.canvas.relayout()
-            tab._on_doc_modified()
-            self.statusBar().showMessage("İşlem yinelendi.", 3000)
+        if not tab:
+            return
+        try:
+            if tab.engine.redo():
+                tab.canvas.invalidate_overlays()
+                tab.canvas.relayout()
+                tab._on_doc_modified()
+                self.statusBar().showMessage("İşlem yinelendi.", 3000)
+        except Exception as exc:
+            QMessageBox.warning(self, "Yinele Hatası", f"İşlem yinelenemedi:\n{exc}")
 
     def _save_current(self) -> None:
         tab = self.current_tab()
@@ -1513,6 +1573,14 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "Kayıt Hatası", f"Dosya kaydedilemedi:\n{exc}")
 
+    def _is_path_open_in_other_tab(self, target_path: str, current_tab: PdfDocumentTab) -> bool:
+        real = os.path.realpath(target_path)
+        for idx in range(self.tabs.count()):
+            w = self.tabs.widget(idx)
+            if isinstance(w, PdfDocumentTab) and w is not current_tab and w.engine.path == real:
+                return True
+        return False
+
     def _save_as(self) -> None:
         tab = self.current_tab()
         if not tab:
@@ -1524,8 +1592,17 @@ class MainWindow(QMainWindow):
             return
         if not out_path.lower().endswith(".pdf"):
             out_path += ".pdf"
+        if self._is_path_open_in_other_tab(out_path, tab):
+            QMessageBox.warning(
+                self,
+                "Dosya Açık",
+                "Hedef dosya başka bir sekmede açık. Lütfen önce o sekmeyi kapatın.",
+            )
+            return
         try:
             tab.engine.save(out_path)
+            tab.persist_state()
+            self._refresh_welcome()
             tab.update_tab_title()
             self._sync_toolbar_from_tab()
             self.statusBar().showMessage(f"Farklı kaydedildi: {out_path}", 4000)
@@ -1546,8 +1623,17 @@ class MainWindow(QMainWindow):
             return
         if not out_path.lower().endswith(".pdf"):
             out_path += ".pdf"
+        if self._is_path_open_in_other_tab(out_path, tab):
+            QMessageBox.warning(
+                self,
+                "Dosya Açık",
+                "Hedef dosya başka bir sekmede açık. Lütfen önce o sekmeyi kapatın.",
+            )
+            return
         try:
             tab.engine.save(out_path, password=dlg.password())
+            tab.persist_state()
+            self._refresh_welcome()
             tab.update_tab_title()
             self._sync_toolbar_from_tab()
             self.statusBar().showMessage("PDF AES-256 parola ile şifrelenerek kaydedildi.", 5000)
@@ -1558,52 +1644,15 @@ class MainWindow(QMainWindow):
         tab = self.current_tab()
         if not tab:
             return
-        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-        dlg = QPrintDialog(printer, self)
-        dlg.setMinMax(1, tab.engine.page_count)
-        dlg.setOption(QPrintDialog.PrintDialogOption.PrintCurrentPage, True)
-        if dlg.exec() != QPrintDialog.DialogCode.Accepted:
-            return
-
-        pr_range = printer.printRange()
-        if pr_range == QPrinter.PrintRange.PageRange:
-            from_p = max(1, printer.fromPage()) - 1
-            to_p = min(tab.engine.page_count, printer.toPage())
-            pages = list(range(from_p, to_p))
-        elif pr_range == QPrinter.PrintRange.CurrentPage:
-            pages = [tab.canvas.current_page]
-        else:
-            pages = list(range(tab.engine.page_count))
-        if not pages:
-            return
-
-        render_zoom = max(1.5, min(4.0, printer.resolution() / 72.0))
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        painter = QPainter()
-        try:
-            if not painter.begin(printer):
-                raise RuntimeError("Yazıcı başlatılamadı.")
-            for i, pno in enumerate(pages):
-                if i > 0:
-                    printer.newPage()
-                qimg = tab.engine.render_page(pno, zoom=render_zoom, dpr=1.0, reading_filter="normal")
-                rect = painter.viewport()
-                scaled = qimg.scaled(
-                    rect.size(),
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-                x = (rect.width() - scaled.width()) // 2
-                y = (rect.height() - scaled.height()) // 2
-                painter.drawImage(x, y, scaled)
-            painter.end()
-            self.statusBar().showMessage(f"{len(pages)} sayfa yazıcıya gönderildi.", 4000)
-        except Exception as exc:
-            if painter.isActive():
-                painter.end()
-            QMessageBox.critical(self, "Yazdırma Hatası", f"Belge yazdırılamadı:\n{exc}")
-        finally:
-            QApplication.restoreOverrideCursor()
+        dlg = CustomPrintDialog(
+            engine=tab.engine,
+            current_page=tab.canvas.current_page,
+            state_mgr=self.state_mgr,
+            theme_name=self.state_mgr.ui_theme,
+            parent=self,
+        )
+        if dlg.exec() == dlg.DialogCode.Accepted and dlg.printed_ok and dlg.status_result:
+            self.statusBar().showMessage(dlg.status_result, 5000)
 
     def _merge_pdf(self) -> None:
         tab = self.current_tab()
@@ -1615,15 +1664,29 @@ class MainWindow(QMainWindow):
         pos = dlg.insert_index()
         total_added = 0
         for f in dlg.selected_files:
-            try:
-                added = tab.engine.merge_pdf(f, insert_at=pos + total_added)
-                total_added += added
-            except Exception as exc:
-                QMessageBox.warning(
-                    self,
-                    "Birleştirme Hatası",
-                    f"{os.path.basename(f)} eklenemedi:\n{exc}",
-                )
+            pw: str | None = None
+            while True:
+                try:
+                    added = tab.engine.merge_pdf(f, insert_at=pos + total_added, password=pw)
+                    total_added += added
+                    break
+                except PermissionError:
+                    entered, ok = QInputDialog.getText(
+                        self,
+                        "Parola Gerekli",
+                        f"{os.path.basename(f)} parola korumalı.\nParolayı girin:",
+                        QLineEdit.EchoMode.Password,
+                    )
+                    if not ok:
+                        break
+                    pw = entered
+                except Exception as exc:
+                    QMessageBox.warning(
+                        self,
+                        "Birleştirme Hatası",
+                        f"{os.path.basename(f)} eklenemedi:\n{exc}",
+                    )
+                    break
         if total_added > 0:
             tab.canvas.invalidate_overlays()
             tab.canvas.relayout()
@@ -1747,6 +1810,18 @@ class MainWindow(QMainWindow):
             if isinstance(w, PdfDocumentTab):
                 w.apply_theme(c)
 
+        if sys.platform == "win32":
+            try:
+                import ctypes
+
+                hwnd = int(self.winId())
+                dark_val = ctypes.c_int(1 if theme == "dark" else 0)
+                dwm = ctypes.windll.dwmapi
+                if dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark_val), ctypes.sizeof(dark_val)) != 0:
+                    dwm.DwmSetWindowAttribute(hwnd, 19, ctypes.byref(dark_val), ctypes.sizeof(dark_val))
+            except Exception:
+                pass
+
     def _toggle_ui_theme(self) -> None:
         new_theme = "light" if self.state_mgr.ui_theme == "dark" else "dark"
         self.state_mgr.ui_theme = new_theme
@@ -1863,6 +1938,16 @@ class MainWindow(QMainWindow):
         event.accept()
 
     def _start_update_check(self, manual: bool = False) -> None:
+        if is_windows_store_app():
+            if manual:
+                QMessageBox.information(
+                    self,
+                    "Microsoft Store Sürümü",
+                    f"Cebirci PDF (v{__version__}) Microsoft Store sürümüdür.\n\n"
+                    "Güncellemeler Microsoft Store tarafından otomatik olarak yönetilir.",
+                )
+            return
+
         if self._update_worker is not None:
             try:
                 if self._update_worker.isRunning():

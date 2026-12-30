@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="page_grad_file" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F8FAFC"/>
+    </linearGradient>
+    <linearGradient id="pdf_red_file" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#EA3830"/>
+      <stop offset="100%" stop-color="#D4221B"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Şeffaf arka plan, ince gri çerçeveli beyaz sayfa -->
+  <path d="M 122 44 H 326 L 416 134 V 442 A 26 26 0 0 1 390 468 H 122 A 26 26 0 0 1 96 442 V 70 A 26 26 0 0 1 122 44 Z"
+        fill="url(#page_grad_file)" stroke="#CBD5E1" stroke-width="6" stroke-linejoin="round"/>
+
+  <!-- Kıvrık köşe altı hafif gölge -->
+  <path d="M 326 134 L 413 134 L 413 148 L 338 148 Z" fill="#0F172A" fill-opacity="0.07"/>
+
+  <!-- Sağ üst kıvrık köşe -->
+  <path d="M 326 44 V 112 A 22 22 0 0 0 348 134 H 416 Z" fill="#D4DCE8"/>
+
+  <!-- Beyaz sayfada yazı satırları görünümü -->
+  <rect x="140" y="114" width="136" height="18" rx="9" fill="#94A3B8"/>
+  <rect x="140" y="158" width="228" height="13" rx="6.5" fill="#CBD5E1"/>
+  <rect x="140" y="188" width="204" height="13" rx="6.5" fill="#CBD5E1"/>
+  <rect x="140" y="218" width="164" height="13" rx="6.5" fill="#CBD5E1"/>
+
+  <!-- Kırmızı PDF rozeti -->
+  <rect x="64" y="278" width="384" height="114" rx="30" fill="url(#pdf_red_file)"/>
+  <text x="256" y="358" text-anchor="middle"
+        font-family="Noto Sans, DejaVu Sans, Liberation Sans, sans-serif"
+        font-weight="900" font-size="70" letter-spacing="5" fill="#FFFFFF">PDF</text>
+</svg>

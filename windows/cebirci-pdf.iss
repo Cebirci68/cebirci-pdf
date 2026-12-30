@@ -10,12 +10,15 @@
 #ifndef LangFile
   #define LangFile "compiler:Default.isl"
 #endif
+#ifndef AppVersion
+  #define AppVersion "1.2.0"
+#endif
 
 [Setup]
 AppId={{8F6C4B9E-7C1D-4D5A-9B3C-CEB1RC1PDF01}
 AppName=Cebirci PDF
-AppVersion=1.2.0
-AppVerName=Cebirci PDF 1.2.0
+AppVersion={#AppVersion}
+AppVerName=Cebirci PDF {#AppVersion}
 AppPublisher=Cebirci
 DefaultDirName={autopf}\Cebirci PDF
 DefaultGroupName=Cebirci PDF
@@ -50,7 +53,7 @@ Name: "{autodesktop}\Cebirci PDF"; Filename: "{app}\CebirciPDF.exe"; WorkingDir:
 
 [Registry]
 Root: HKCU; Subkey: "Software\Classes\CebirciPDF.Document"; ValueType: string; ValueName: ""; ValueData: "PDF Belgesi (Cebirci PDF)"; Flags: uninsdeletekey; Tasks: pdfassoc
-Root: HKCU; Subkey: "Software\Classes\CebirciPDF.Document\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\assets\cebirci-pdf.ico,0"; Tasks: pdfassoc
+Root: HKCU; Subkey: "Software\Classes\CebirciPDF.Document\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\assets\cebirci-pdf-doc.ico,0"; Tasks: pdfassoc
 Root: HKCU; Subkey: "Software\Classes\CebirciPDF.Document\Application"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Cebirci PDF"; Tasks: pdfassoc
 Root: HKCU; Subkey: "Software\Classes\CebirciPDF.Document\Application"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Hızlı, sade PDF görüntüleyici ve düzenleyici"; Tasks: pdfassoc
 Root: HKCU; Subkey: "Software\Classes\CebirciPDF.Document\Application"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\assets\cebirci-pdf.ico,0"; Tasks: pdfassoc

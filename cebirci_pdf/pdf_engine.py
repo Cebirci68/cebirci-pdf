@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
+import tempfile
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,93 +14,141 @@ from typing import Any
 import pymupdf as fitz
 from PyQt6.QtGui import QImage
 
+_BUNDLED_FONTS_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
+
 # Sistemdeki Türkçe destekli TTF font adayları (Linux + Windows) - Sans / Serif / Mono
 _FONT_CANDIDATES: dict[tuple[str, bool, bool], list[str]] = {
     ("sans", False, False): [
         "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
         "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
         "C:/Windows/Fonts/segoeui.ttf",
         "C:/Windows/Fonts/arial.ttf",
         "C:/Windows/Fonts/calibri.ttf",
+        str(_BUNDLED_FONTS_DIR / "NotoSans-Regular.ttf"),
     ],
     ("sans", True, False): [
         "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
         "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
         "C:/Windows/Fonts/segoeuib.ttf",
         "C:/Windows/Fonts/arialbd.ttf",
         "C:/Windows/Fonts/calibrib.ttf",
+        str(_BUNDLED_FONTS_DIR / "NotoSans-Bold.ttf"),
     ],
     ("sans", False, True): [
         "/usr/share/fonts/noto/NotoSans-Italic.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Italic.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Italic.ttf",
         "/usr/share/fonts/TTF/DejaVuSans-Oblique.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
         "/usr/share/fonts/liberation/LiberationSans-Italic.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
         "C:/Windows/Fonts/segoeuii.ttf",
         "C:/Windows/Fonts/ariali.ttf",
         "C:/Windows/Fonts/calibrii.ttf",
+        str(_BUNDLED_FONTS_DIR / "NotoSans-Regular.ttf"),
     ],
     ("sans", True, True): [
         "/usr/share/fonts/noto/NotoSans-BoldItalic.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-BoldItalic.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-BoldItalic.ttf",
         "/usr/share/fonts/TTF/DejaVuSans-BoldOblique.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf",
         "/usr/share/fonts/liberation/LiberationSans-BoldItalic.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf",
         "C:/Windows/Fonts/segoeuiz.ttf",
         "C:/Windows/Fonts/arialbi.ttf",
         "C:/Windows/Fonts/calibriz.ttf",
+        str(_BUNDLED_FONTS_DIR / "NotoSans-Bold.ttf"),
     ],
     ("serif", False, False): [
         "/usr/share/fonts/noto/NotoSerif-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSerif-Regular.ttf",
+        "/usr/share/fonts/google-noto/NotoSerif-Regular.ttf",
         "/usr/share/fonts/liberation/LiberationSerif-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
         "/usr/share/fonts/TTF/DejaVuSerif.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
         "C:/Windows/Fonts/times.ttf",
         "C:/Windows/Fonts/georgia.ttf",
         "C:/Windows/Fonts/cambria.ttc",
     ],
     ("serif", True, False): [
         "/usr/share/fonts/noto/NotoSerif-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSerif-Bold.ttf",
+        "/usr/share/fonts/google-noto/NotoSerif-Bold.ttf",
         "/usr/share/fonts/liberation/LiberationSerif-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
         "/usr/share/fonts/TTF/DejaVuSerif-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
         "C:/Windows/Fonts/timesbd.ttf",
         "C:/Windows/Fonts/georgiab.ttf",
     ],
     ("serif", False, True): [
         "/usr/share/fonts/noto/NotoSerif-Italic.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSerif-Italic.ttf",
         "/usr/share/fonts/liberation/LiberationSerif-Italic.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
         "/usr/share/fonts/TTF/DejaVuSerif-Italic.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf",
         "C:/Windows/Fonts/timesi.ttf",
         "C:/Windows/Fonts/georgiai.ttf",
     ],
     ("serif", True, True): [
         "/usr/share/fonts/noto/NotoSerif-BoldItalic.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSerif-BoldItalic.ttf",
         "/usr/share/fonts/liberation/LiberationSerif-BoldItalic.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf",
         "/usr/share/fonts/TTF/DejaVuSerif-BoldItalic.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-BoldItalic.ttf",
         "C:/Windows/Fonts/timesbi.ttf",
         "C:/Windows/Fonts/georgiaz.ttf",
     ],
     ("mono", False, False): [
         "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
         "/usr/share/fonts/liberation/LiberationMono-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
         "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
         "C:/Windows/Fonts/consola.ttf",
         "C:/Windows/Fonts/cour.ttf",
     ],
     ("mono", True, False): [
         "/usr/share/fonts/noto/NotoSansMono-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansMono-Bold.ttf",
         "/usr/share/fonts/liberation/LiberationMono-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
         "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
         "C:/Windows/Fonts/consolab.ttf",
         "C:/Windows/Fonts/courbd.ttf",
     ],
     ("mono", False, True): [
         "/usr/share/fonts/liberation/LiberationMono-Italic.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Italic.ttf",
         "/usr/share/fonts/TTF/DejaVuSansMono-Oblique.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf",
         "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
         "C:/Windows/Fonts/consolai.ttf",
         "C:/Windows/Fonts/couri.ttf",
     ],
     ("mono", True, True): [
         "/usr/share/fonts/liberation/LiberationMono-BoldItalic.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-BoldItalic.ttf",
         "/usr/share/fonts/TTF/DejaVuSansMono-BoldOblique.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-BoldOblique.ttf",
         "/usr/share/fonts/noto/NotoSansMono-Bold.ttf",
         "C:/Windows/Fonts/consolaz.ttf",
         "C:/Windows/Fonts/courbi.ttf",
@@ -147,6 +197,10 @@ def resolve_turkish_font(
                 if os.path.isfile(path):
                     found = path
                     break
+        if found is None:
+            bundled = _BUNDLED_FONTS_DIR / ("NotoSans-Bold.ttf" if bold else "NotoSans-Regular.ttf")
+            if bundled.is_file():
+                found = str(bundled)
         _FONT_CACHE[key] = found
 
     font_path = _FONT_CACHE[key]
@@ -208,6 +262,11 @@ class SearchHit:
     snippet: str = ""
 
 
+def _tr_lower(s: str) -> str:
+    """Türkçe büyük/küçük harf (İ/i, I/ı) uyumlu küçük harfe çevirme."""
+    return s.replace("İ", "i").replace("I", "ı").lower()
+
+
 def _int_color_to_rgb(color_int: int) -> tuple[float, float, float]:
     r = ((color_int >> 16) & 0xFF) / 255.0
     g = ((color_int >> 8) & 0xFF) / 255.0
@@ -218,30 +277,40 @@ def _int_color_to_rgb(color_int: int) -> tuple[float, float, float]:
 class PdfEngine:
     """Tek bir PDF belgesinin tüm okuma, önbellek ve düzenleme işlemlerini yönetir."""
 
-    MAX_UNDO = 25
+    MAX_UNDO = 20
+    MAX_UNDO_BYTES = 150 * 1024 * 1024
+    LARGE_FILE_THRESHOLD = 60 * 1024 * 1024
     MAX_CACHE = 16
 
     def __init__(self, path: str, password: str | None = None) -> None:
         self.path = os.path.realpath(path)
         self.doc: fitz.Document = fitz.open(self.path)
+        self._password: str | None = None
         if self.doc.needs_pass:
             if not password or not self.doc.authenticate(password):
+                self.doc.close()
                 raise PermissionError("PDF parolası gerekli veya hatalı.")
+            self._password = password
 
         self.dirty = False
         self.revision = 0
-        self._undo_stack: list[bytes] = []
-        self._redo_stack: list[bytes] = []
+        self._undo_dir = tempfile.mkdtemp(prefix="cebirci_undo_")
+        self._undo_seq = 0
+        self._undo_stack: list[str] = []
+        self._redo_stack: list[str] = []
         self._render_cache: OrderedDict[tuple[int, float, str, int], QImage] = OrderedDict()
         self._thumb_cache: OrderedDict[tuple[int, int, int], QImage] = OrderedDict()
 
     def close(self) -> None:
         self._render_cache.clear()
         self._thumb_cache.clear()
+        self._undo_stack.clear()
+        self._redo_stack.clear()
         try:
             self.doc.close()
         except Exception:
             pass
+        shutil.rmtree(self._undo_dir, ignore_errors=True)
 
     @property
     def page_count(self) -> int:
@@ -256,13 +325,57 @@ class PdfEngine:
         self._render_cache.clear()
         self._thumb_cache.clear()
 
+    def _save_snapshot_file(self) -> str:
+        self._undo_seq += 1
+        snap_path = os.path.join(self._undo_dir, f"snap_{self._undo_seq}.pdf")
+        self.doc.save(snap_path, garbage=0, deflate=True)
+        return snap_path
+
+    def _trim_undo_budget(self) -> None:
+        def _size(p: str) -> int:
+            try:
+                return os.path.getsize(p)
+            except OSError:
+                return 0
+
+        total = sum(_size(p) for p in self._undo_stack) + sum(_size(p) for p in self._redo_stack)
+        while total > self.MAX_UNDO_BYTES and len(self._undo_stack) > 1:
+            old = self._undo_stack.pop(0)
+            total -= _size(old)
+            try:
+                os.unlink(old)
+            except OSError:
+                pass
+        while total > self.MAX_UNDO_BYTES and len(self._redo_stack) > 1:
+            old = self._redo_stack.pop(0)
+            total -= _size(old)
+            try:
+                os.unlink(old)
+            except OSError:
+                pass
+
     def _push_undo(self) -> None:
         try:
-            snap = self.doc.tobytes(garbage=0, deflate=False)
-            self._undo_stack.append(snap)
-            if len(self._undo_stack) > self.MAX_UNDO:
-                self._undo_stack.pop(0)
-            self._redo_stack.clear()
+            snap_path = self._save_snapshot_file()
+            self._undo_stack.append(snap_path)
+            try:
+                cur_size = os.path.getsize(snap_path)
+            except OSError:
+                cur_size = 0
+            max_keep = 3 if cur_size > self.LARGE_FILE_THRESHOLD else self.MAX_UNDO
+            while len(self._undo_stack) > max_keep:
+                old = self._undo_stack.pop(0)
+                try:
+                    os.unlink(old)
+                except OSError:
+                    pass
+            while self._redo_stack:
+                old_r = self._redo_stack.pop()
+                try:
+                    os.unlink(old_r)
+                except OSError:
+                    pass
+            self._trim_undo_budget()
         except Exception:
             pass
 
@@ -277,11 +390,11 @@ class PdfEngine:
     def undo(self) -> bool:
         if not self._undo_stack:
             return False
-        current = self.doc.tobytes(garbage=0, deflate=False)
-        self._redo_stack.append(current)
-        prev = self._undo_stack.pop()
+        cur_snap = self._save_snapshot_file()
+        self._redo_stack.append(cur_snap)
+        prev_path = self._undo_stack.pop()
         self.doc.close()
-        self.doc = fitz.open(stream=prev, filetype="pdf")
+        self.doc = fitz.open(prev_path)
         self.dirty = True
         self._invalidate_cache()
         return True
@@ -289,11 +402,11 @@ class PdfEngine:
     def redo(self) -> bool:
         if not self._redo_stack:
             return False
-        current = self.doc.tobytes(garbage=0, deflate=False)
-        self._undo_stack.append(current)
-        nxt = self._redo_stack.pop()
+        cur_snap = self._save_snapshot_file()
+        self._undo_stack.append(cur_snap)
+        next_path = self._redo_stack.pop()
         self.doc.close()
-        self.doc = fitz.open(stream=nxt, filetype="pdf")
+        self.doc = fitz.open(next_path)
         self.dirty = True
         self._invalidate_cache()
         return True
@@ -332,6 +445,25 @@ class PdfEngine:
         while len(self._render_cache) > self.MAX_CACHE:
             self._render_cache.popitem(last=False)
         return final_img
+
+    def render_page_for_print(
+        self,
+        page_idx: int,
+        dpi: float = 150.0,
+        grayscale: bool = False,
+        include_annots: bool = True,
+    ) -> QImage:
+        """Sayfayı yazdırma veya baskı önizlemesi için (açıklama/gri tonlama seçenekli) render eder."""
+        page = self.doc[page_idx]
+        scale = max(0.25, min(8.5, float(dpi) / 72.0))
+        max_dim = max(float(page.rect.width), float(page.rect.height), 1.0)
+        if max_dim * scale > 8000.0:
+            scale = 8000.0 / max_dim
+        mat = fitz.Matrix(scale, scale)
+        cs = fitz.csGRAY if grayscale else fitz.csRGB
+        pix = page.get_pixmap(matrix=mat, colorspace=cs, alpha=False, annots=include_annots)
+        fmt = QImage.Format.Format_Grayscale8 if grayscale else QImage.Format.Format_RGB888
+        return QImage(pix.samples, pix.width, pix.height, pix.stride, fmt).copy()
 
     def render_region(
         self,
@@ -810,6 +942,7 @@ class PdfEngine:
     # ------------------------------------------------------------------
     def get_page_images(self, page_idx: int) -> list[ImageItem]:
         page = self.doc[page_idx]
+        rot_mat = page.rotation_matrix if page.rotation else fitz.Identity
         items: list[ImageItem] = []
         seen: set[tuple[int, int, int, int, int]] = set()
 
@@ -826,16 +959,17 @@ class PdfEngine:
             except Exception:
                 rects = []
             for r in rects:
-                if r.is_empty or r.width < 2 or r.height < 2:
+                vr = fitz.Rect(r) * rot_mat
+                if vr.is_empty or vr.width < 2 or vr.height < 2:
                     continue
-                sig = (xref, round(r.x0), round(r.y0), round(r.x1), round(r.y1))
+                sig = (xref, round(vr.x0), round(vr.y0), round(vr.x1), round(vr.y1))
                 if sig in seen:
                     continue
                 seen.add(sig)
                 items.append(
                     ImageItem(
                         xref=xref,
-                        rect=fitz.Rect(r),
+                        rect=vr,
                         width=width,
                         height=height,
                         smask=smask,
@@ -867,7 +1001,8 @@ class PdfEngine:
     ) -> None:
         self._push_undo()
         page = self.doc[page_idx]
-        target = old_rect
+        derot = page.derotation_matrix if page.rotation else fitz.Identity
+        target = (old_rect * derot) if old_rect is not None else None
         if target is None:
             try:
                 rects = page.get_image_rects(xref)
@@ -904,9 +1039,11 @@ class PdfEngine:
     ) -> None:
         self._push_undo()
         page = self.doc[page_idx]
+        derot = page.derotation_matrix if page.rotation else fitz.Identity
+        rot_angle = int(page.rotation or 0) % 360
         full_pix = self._extract_image_pixmap(xref, smask=smask)
 
-        target = old_rect
+        target = (old_rect * derot) if old_rect is not None else None
         if target is None:
             try:
                 rects = page.get_image_rects(xref)
@@ -932,7 +1069,7 @@ class PdfEngine:
             page.delete_image(xref)
 
         page.wrap_contents()
-        page.insert_image(new_rect, pixmap=full_pix, keep_proportion=False)
+        page.insert_image(new_rect * derot, pixmap=full_pix, rotate=rot_angle, keep_proportion=False)
         self.dirty = True
         self._invalidate_cache()
 
@@ -940,7 +1077,8 @@ class PdfEngine:
         self._push_undo()
         page = self.doc[page_idx]
         derot = page.derotation_matrix if page.rotation else fitz.Identity
-        page.insert_image(rect * derot, filename=image_path, keep_proportion=True)
+        rot_angle = int(page.rotation or 0) % 360
+        page.insert_image(rect * derot, filename=image_path, rotate=rot_angle, keep_proportion=True)
         self.dirty = True
         self._invalidate_cache()
 
@@ -954,7 +1092,8 @@ class PdfEngine:
         self._push_undo()
         page = self.doc[page_idx]
         derot = page.derotation_matrix if page.rotation else fitz.Identity
-        page.insert_image(rect * derot, stream=img_bytes, keep_proportion=keep_proportion)
+        rot_angle = int(page.rotation or 0) % 360
+        page.insert_image(rect * derot, stream=img_bytes, rotate=rot_angle, keep_proportion=keep_proportion)
         self.dirty = True
         self._invalidate_cache()
 
@@ -968,12 +1107,15 @@ class PdfEngine:
     ) -> fitz.Rect:
         self._push_undo()
         page = self.doc[page_idx]
+        derot = page.derotation_matrix if page.rotation else fitz.Identity
+        rot_angle = (int(page.rotation or 0) + delta) % 360
         full_pix = self._extract_image_pixmap(xref, smask=smask)
+        raw_old = old_rect * derot
         clip = fitz.Rect(
-            old_rect.x0 + 0.5,
-            old_rect.y0 + 0.5,
-            max(old_rect.x0 + 1.0, old_rect.x1 - 0.5),
-            max(old_rect.y0 + 1.0, old_rect.y1 - 0.5),
+            raw_old.x0 + 0.5,
+            raw_old.y0 + 0.5,
+            max(raw_old.x0 + 1.0, raw_old.x1 - 0.5),
+            max(raw_old.y0 + 1.0, raw_old.y1 - 0.5),
         )
         page.add_redact_annot(clip, fill=None)
         page.apply_redactions(
@@ -988,7 +1130,7 @@ class PdfEngine:
         else:
             nw, nh = old_rect.width, old_rect.height
         new_rect = fitz.Rect(cx - nw / 2.0, cy - nh / 2.0, cx + nw / 2.0, cy + nh / 2.0)
-        page.insert_image(new_rect, pixmap=full_pix, rotate=delta % 360, keep_proportion=False)
+        page.insert_image(new_rect * derot, pixmap=full_pix, rotate=rot_angle, keep_proportion=False)
         self.dirty = True
         self._invalidate_cache()
         return new_rect
@@ -1002,11 +1144,14 @@ class PdfEngine:
     ) -> None:
         self._push_undo()
         page = self.doc[page_idx]
+        derot = page.derotation_matrix if page.rotation else fitz.Identity
+        rot_angle = int(page.rotation or 0) % 360
+        raw_old = old_rect * derot
         clip = fitz.Rect(
-            old_rect.x0 + 0.5,
-            old_rect.y0 + 0.5,
-            max(old_rect.x0 + 1.0, old_rect.x1 - 0.5),
-            max(old_rect.y0 + 1.0, old_rect.y1 - 0.5),
+            raw_old.x0 + 0.5,
+            raw_old.y0 + 0.5,
+            max(raw_old.x0 + 1.0, raw_old.x1 - 0.5),
+            max(raw_old.y0 + 1.0, raw_old.y1 - 0.5),
         )
         page.add_redact_annot(clip, fill=None)
         page.apply_redactions(
@@ -1015,7 +1160,7 @@ class PdfEngine:
             text=fitz.PDF_REDACT_TEXT_NONE,
         )
         page.wrap_contents()
-        page.insert_image(old_rect, filename=new_image_path, keep_proportion=True)
+        page.insert_image(raw_old, filename=new_image_path, rotate=rot_angle, keep_proportion=True)
         self.dirty = True
         self._invalidate_cache()
 
@@ -1209,10 +1354,12 @@ class PdfEngine:
     ) -> None:
         self._push_undo()
         page = self.doc[page_idx]
+        derot = page.derotation_matrix if page.rotation else fitz.Identity
+        raw_rect = rect * derot
         if underline:
-            annot = page.add_underline_annot(rect)
+            annot = page.add_underline_annot(raw_rect)
         else:
-            annot = page.add_highlight_annot(rect)
+            annot = page.add_highlight_annot(raw_rect)
         annot.set_colors(stroke=color_rgb)
         annot.update()
         self.dirty = True
@@ -1229,7 +1376,9 @@ class PdfEngine:
             return
         self._push_undo()
         page = self.doc[page_idx]
-        annot = page.add_ink_annot([points])
+        derot = page.derotation_matrix if page.rotation else fitz.Identity
+        raw_pts = [(p.x, p.y) for p in (fitz.Point(x, y) * derot for x, y in points)]
+        annot = page.add_ink_annot([raw_pts])
         annot.set_colors(stroke=color_rgb)
         annot.set_border(width=width)
         annot.update()
@@ -1275,7 +1424,8 @@ class PdfEngine:
             return
         self._push_undo()
         page = self.doc[page_idx]
-        annot = page.add_text_annot(point, text.strip(), icon="Note")
+        derot = page.derotation_matrix if page.rotation else fitz.Identity
+        annot = page.add_text_annot(point * derot, text.strip(), icon="Note")
         annot.update()
         self.dirty = True
         self._invalidate_cache()
@@ -1283,7 +1433,8 @@ class PdfEngine:
     def apply_redaction(self, page_idx: int, rect: fitz.Rect) -> None:
         self._push_undo()
         page = self.doc[page_idx]
-        page.add_redact_annot(rect, fill=(0.0, 0.0, 0.0))
+        derot = page.derotation_matrix if page.rotation else fitz.Identity
+        page.add_redact_annot(rect * derot, fill=(0.0, 0.0, 0.0))
         page.apply_redactions()
         self.dirty = True
         self._invalidate_cache()
@@ -1336,13 +1487,18 @@ class PdfEngine:
         self.dirty = True
         self._invalidate_cache()
 
-    def merge_pdf(self, other_path: str, insert_at: int | None = None) -> int:
-        self._push_undo()
+    def merge_pdf(self, other_path: str, insert_at: int | None = None, password: str | None = None) -> int:
         other = fitz.open(other_path)
-        added = len(other)
-        start_at = self.page_count if insert_at is None else insert_at
-        self.doc.insert_pdf(other, start_at=start_at)
-        other.close()
+        try:
+            if other.needs_pass:
+                if not password or not other.authenticate(password):
+                    raise PermissionError("Birleştirilecek PDF parola korumalı veya parola hatalı.")
+            added = len(other)
+            self._push_undo()
+            start_at = self.page_count if insert_at is None else insert_at
+            self.doc.insert_pdf(other, start_at=start_at)
+        finally:
+            other.close()
         self.dirty = True
         self._invalidate_cache()
         return added
@@ -1394,13 +1550,23 @@ class PdfEngine:
                 continue
             page = self.doc[idx]
             pw, ph = float(page.rect.width), float(page.rect.height)
-            tw_len = font_obj.text_length(cleaned, fontsize=font_size)
-            cx, cy = pw / 2.0, ph / 2.0
-            tw = fitz.TextWriter(page.rect, color=color_rgb, opacity=max(0.05, min(0.95, opacity)))
-            start_pt = fitz.Point(cx - tw_len / 2.0, cy + font_size * 0.35)
-            tw.append(start_pt, cleaned, font=font_obj, fontsize=font_size)
-            if abs(angle) > 0.5:
-                morph = (fitz.Point(cx, cy), fitz.Matrix(angle))
+            rot = int(page.rotation or 0) % 360
+            derot = page.derotation_matrix if rot else fitz.Identity
+
+            fs = float(font_size)
+            tw_len = font_obj.text_length(cleaned, fontsize=fs)
+            max_w = max(60.0, pw * 0.78)
+            if tw_len > max_w and tw_len > 0:
+                fs = max(14.0, fs * (max_w / tw_len))
+                tw_len = font_obj.text_length(cleaned, fontsize=fs)
+
+            center_raw = fitz.Point(pw / 2.0, ph / 2.0) * derot
+            tw = fitz.TextWriter(page.mediabox, color=color_rgb, opacity=max(0.05, min(0.95, opacity)))
+            start_pt = fitz.Point(center_raw.x - tw_len / 2.0, center_raw.y + fs * 0.35)
+            tw.append(start_pt, cleaned, font=font_obj, fontsize=fs)
+            eff_angle = angle - rot
+            if abs(eff_angle % 360) > 0.5:
+                morph = (center_raw, fitz.Matrix(eff_angle))
                 tw.write_text(page, morph=morph, overlay=True)
             else:
                 tw.write_text(page, overlay=True)
@@ -1419,12 +1585,14 @@ class PdfEngine:
         color_rgb: tuple[float, float, float] = (0.25, 0.28, 0.34),
     ) -> int:
         self._push_undo()
-        _, fontfile = resolve_turkish_font(family="sans")
+        tag, fontfile = resolve_turkish_font(family="sans")
         font_obj = fitz.Font(fontfile=fontfile) if fontfile else fitz.Font("helv")
         total = self.page_count
         for idx in range(total):
             page = self.doc[idx]
             pw, ph = float(page.rect.width), float(page.rect.height)
+            rot = int(page.rotation or 0) % 360
+            derot = page.derotation_matrix if rot else fitz.Identity
             label = fmt.format(n=start_num + idx, total=total + start_num - 1)
             tw_len = font_obj.text_length(label, fontsize=font_size)
             margin_x, margin_y = 28.0, 22.0
@@ -1438,9 +1606,16 @@ class PdfEngine:
                 x = pw - margin_x - tw_len
             else:
                 x = (pw - tw_len) / 2.0
-            tw = fitz.TextWriter(page.rect, color=color_rgb)
-            tw.append(fitz.Point(x, y), label, font=font_obj, fontsize=font_size)
-            tw.write_text(page, overlay=True)
+            pt_raw = fitz.Point(x, y) * derot
+            page.insert_text(
+                pt_raw,
+                label,
+                fontsize=font_size,
+                fontname=tag,
+                fontfile=fontfile,
+                color=color_rgb,
+                rotate=rot,
+            )
         self.dirty = True
         self._invalidate_cache()
         return total
@@ -1611,8 +1786,12 @@ class PdfEngine:
                 color_rgb: tuple[float, float, float] = (0.0, 0.0, 0.0),
                 is_table_cell: bool = False,
             ) -> None:
-                # Çakışmayı önle: başlangıç hücresi doluysa bir alt boş satıra kaydır
-                while (r1, c1) in occupied:
+                # Çakışmayı önle: hedef aralıktaki herhangi bir hücre doluysa bir alt boş satıra kaydır
+                while any(
+                    (rr, cc) in occupied
+                    for rr in range(r1, r2 + 1)
+                    for cc in range(c1, c2 + 1)
+                ):
                     r1 += 1
                     r2 += 1
                 for rr in range(r1, r2 + 1):
@@ -1742,19 +1921,29 @@ class PdfEngine:
         q = query.strip()
         if not q:
             return []
+        q_norm = q if match_case else _tr_lower(q)
         hits: list[SearchHit] = []
         for pno in range(self.page_count):
-            page = self.doc[pno]
-            rot_mat = page.rotation_matrix if page.rotation else fitz.Identity
-            rects = page.search_for(q)
-            for r in rects:
-                vr = fitz.Rect(r) * rot_mat
-                if not match_case:
-                    hits.append(SearchHit(page_idx=pno, rect=vr))
-                else:
-                    found_txt = page.get_textbox(r).strip()
-                    if q in found_txt:
-                        hits.append(SearchHit(page_idx=pno, rect=vr, snippet=found_txt))
+            chars = self.get_page_chars(pno)
+            if not chars:
+                continue
+            page_str = "".join(c.char for c in chars)
+            hay = page_str if match_case else _tr_lower(page_str)
+            start = 0
+            q_len = len(q_norm)
+            while start < len(hay):
+                idx = hay.find(q_norm, start)
+                if idx < 0:
+                    break
+                end = min(len(chars), idx + q_len)
+                rect: fitz.Rect | None = None
+                for ci in range(idx, end):
+                    cr = chars[ci].rect
+                    rect = fitz.Rect(cr) if rect is None else (rect | cr)
+                if rect is not None and not rect.is_empty:
+                    snip = page_str[max(0, idx - 16) : min(len(page_str), end + 24)].replace("\n", " ").strip()
+                    hits.append(SearchHit(page_idx=pno, rect=rect, snippet=snip))
+                start = idx + max(1, q_len)
         return hits
 
     def _replace_in_page_line(
@@ -1771,6 +1960,7 @@ class PdfEngine:
 
         target_line = None
         target_spans: list[dict[str, Any]] = []
+        q_cmp = old_query if match_case else _tr_lower(old_query)
         for block in info.get("blocks", []):
             if block.get("type") != 0:
                 continue
@@ -1779,7 +1969,8 @@ class PdfEngine:
                 if lr.intersects(hit_rect_vis):
                     sps = [s for s in line.get("spans", []) if s.get("text", "")]
                     full_ln = "".join(str(s.get("text", "")) for s in sps)
-                    if (old_query in full_ln) if match_case else (old_query.lower() in full_ln.lower()):
+                    hay = full_ln if match_case else _tr_lower(full_ln)
+                    if q_cmp in hay:
                         target_line = lr
                         target_spans = sps
                         break
@@ -1793,7 +1984,19 @@ class PdfEngine:
         if match_case:
             replaced_ln = full_ln.replace(old_query, new_text)
         else:
-            replaced_ln = re.sub(re.escape(old_query), lambda _m: new_text, full_ln, flags=re.IGNORECASE)
+            hay = _tr_lower(full_ln)
+            parts: list[str] = []
+            pos = 0
+            q_len = len(q_cmp)
+            while pos < len(full_ln):
+                found = hay.find(q_cmp, pos)
+                if found < 0:
+                    parts.append(full_ln[pos:])
+                    break
+                parts.append(full_ln[pos:found])
+                parts.append(new_text)
+                pos = found + q_len
+            replaced_ln = "".join(parts)
         if replaced_ln == full_ln:
             return False
 
@@ -1911,25 +2114,57 @@ class PdfEngine:
         self.doc.set_metadata(meta)
         self.dirty = True
 
-    def save(self, target_path: str | None = None, password: str | None = None) -> str:
+    def save(
+        self,
+        target_path: str | None = None,
+        password: str | None = None,
+        remove_password: bool = False,
+    ) -> str:
         dest = os.path.realpath(target_path) if target_path else self.path
         dest_dir = os.path.dirname(dest)
         os.makedirs(dest_dir, exist_ok=True)
         tmp_dest = os.path.join(dest_dir, f".{Path(dest).name}.tmp.{os.getpid()}")
 
+        eff_pw = None if remove_password else (password if password is not None else self._password)
         save_kwargs: dict[str, Any] = {"garbage": 3, "deflate": True}
-        if password:
+        if eff_pw:
             save_kwargs["encryption"] = fitz.PDF_ENCRYPT_AES_256
-            save_kwargs["user_pw"] = password
-            save_kwargs["owner_pw"] = password
+            save_kwargs["user_pw"] = eff_pw
+            save_kwargs["owner_pw"] = eff_pw
 
-        self.doc.save(tmp_dest, **save_kwargs)
-        self.doc.close()
-        os.replace(tmp_dest, dest)
+        try:
+            self.doc.save(tmp_dest, **save_kwargs)
+        except Exception:
+            try:
+                if os.path.exists(tmp_dest):
+                    os.unlink(tmp_dest)
+            except OSError:
+                pass
+            raise
+
+        try:
+            self.doc.close()
+        except Exception:
+            pass
+
+        try:
+            os.replace(tmp_dest, dest)
+        except Exception:
+            try:
+                if os.path.exists(tmp_dest):
+                    os.unlink(tmp_dest)
+            except OSError:
+                pass
+            self.doc = fitz.open(self.path)
+            if self._password and self.doc.needs_pass:
+                self.doc.authenticate(self._password)
+            raise
+
         self.path = dest
+        self._password = eff_pw
         self.doc = fitz.open(self.path)
-        if password and self.doc.needs_pass:
-            self.doc.authenticate(password)
+        if eff_pw and self.doc.needs_pass:
+            self.doc.authenticate(eff_pw)
         self.dirty = False
         self._invalidate_cache()
         return self.path

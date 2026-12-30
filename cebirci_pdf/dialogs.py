@@ -182,7 +182,11 @@ class WelcomeWidget(QWidget):
 
         home_str = str(Path.home())
         c = self._colors
-        file_pix = get_icon("file", c["accent"], 20).pixmap(20, 20)
+        doc_svg = Path(__file__).resolve().parents[1] / "assets" / "cebirci-pdf-doc.svg"
+        if doc_svg.is_file():
+            file_pix = QIcon(str(doc_svg)).pixmap(28, 28)
+        else:
+            file_pix = get_icon("file", c["accent"], 20).pixmap(20, 20)
         close_ico = get_icon("close", c["icon"], 16)
 
         for entry in items:
@@ -822,9 +826,16 @@ class SignatureStampDialog(QDialog):
         save_row.addStretch()
         s_lay.addLayout(save_row)
 
+        saved_row = QHBoxLayout()
         saved_lbl = QLabel("Kayıtlı İmzalar (tıklayıp doğrudan kullanabilirsiniz):")
         saved_lbl.setObjectName("mutedLabel")
-        s_lay.addWidget(saved_lbl)
+        saved_row.addWidget(saved_lbl)
+        saved_row.addStretch()
+        self.del_saved_btn = QPushButton("Seçileni Sil")
+        self.del_saved_btn.setFixedHeight(24)
+        self.del_saved_btn.clicked.connect(self._delete_saved_sig)
+        saved_row.addWidget(self.del_saved_btn)
+        s_lay.addLayout(saved_row)
 
         self.saved_list = QListWidget()
         self.saved_list.setViewMode(QListWidget.ViewMode.IconMode)
@@ -916,6 +927,19 @@ class SignatureStampDialog(QDialog):
             self.result_aspect = self._selected_saved_aspect
             self.accept()
 
+    def _delete_saved_sig(self) -> None:
+        item = self.saved_list.currentItem()
+        if item is None:
+            return
+        path = str(item.data(Qt.ItemDataRole.UserRole) or "")
+        if path and os.path.isfile(path):
+            try:
+                os.unlink(path)
+            except OSError:
+                return
+        self._selected_saved_bytes = None
+        self._reload_saved_signatures()
+
     def _load_sig_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self, "İmza Resmi Seç", "", "Resimler (*.png *.jpg *.jpeg *.webp)"
@@ -957,11 +981,20 @@ class SignatureStampDialog(QDialog):
         p.drawRoundedRect(16, 16, w - 32, h - 32, 10, 10)
 
         p.setPen(col)
-        f_title = QFont("Noto Sans", 28, QFont.Weight.Bold)
+        max_tw = w - 48
+        title_pt = 28
+        f_title = QFont("Noto Sans", title_pt, QFont.Weight.Bold)
+        while title_pt > 11 and QFontMetrics(f_title).horizontalAdvance(title) > max_tw:
+            title_pt -= 1
+            f_title.setPointSize(title_pt)
         p.setFont(f_title)
         if sub:
             p.drawText(QRectF(20, 18, w - 40, h * 0.56), Qt.AlignmentFlag.AlignCenter, title)
-            f_sub = QFont("Noto Sans", 15, QFont.Weight.DemiBold)
+            sub_pt = 15
+            f_sub = QFont("Noto Sans", sub_pt, QFont.Weight.DemiBold)
+            while sub_pt > 9 and QFontMetrics(f_sub).horizontalAdvance(sub) > max_tw:
+                sub_pt -= 1
+                f_sub.setPointSize(sub_pt)
             p.setFont(f_sub)
             p.drawText(QRectF(20, h * 0.58, w - 40, h * 0.30), Qt.AlignmentFlag.AlignCenter, sub)
         else:

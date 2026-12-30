@@ -266,6 +266,102 @@ def run_ui_tests() -> None:
             assert win.tabs.count() == 0
             assert win.stack.currentWidget() is win.welcome
 
+            # 11. Duyarlı pencere minimum genişliği, fill_shape senkronu, file:// URI & kaşe sığdırma
+            win.edit_toggle_btn.setChecked(True)
+            QTest.qWait(40)
+            assert win.minimumSizeHint().width() <= 1050, (
+                f"Pencere minimum genişliği çok büyük: {win.minimumSizeHint().width()}"
+            )
+            win.fill_shape_btn.setChecked(True)
+            win.open_pdf(str(pdf_path))
+            QTest.qWait(150)
+            t2 = win.current_tab()
+            assert t2 is not None and t2.canvas.fill_shape is True
+            win._close_tab(0)
+            QTest.qWait(80)
+
+            import run as run_mod
+            from cebirci_pdf.dialogs import SignatureStampDialog
+            from cebirci_pdf.print_dialog import (
+                PDF_VIRTUAL_PRINTER,
+                CustomPrintDialog,
+                PrintSettings,
+                build_sheet_plans,
+                execute_print_job,
+                parse_page_range,
+            )
+
+            assert run_mod._resolve_input_path(Path(pdf_path).as_uri()) == str(pdf_path.resolve())
+            stamp_dlg = SignatureStampDialog(win)
+            stamp_dlg.stamp_title.setText("T.C. MİLLİ EĞİTİM BAKANLIĞI ONAYLANDI")
+            stamp_img = stamp_dlg._render_stamp_image()
+            assert not stamp_img.isNull() and stamp_img.width() == 520
+
+            # 12. Özel Yazdırma Penceresi, canlı önizleme, N-up, kitapçık ve PDF çıktısı
+            win.open_pdf(str(pdf_path))
+            QTest.qWait(150)
+            t_pr = win.current_tab()
+            assert t_pr is not None
+
+            assert parse_page_range("1-3, 5", 5) == [0, 1, 2, 4]
+            # N-up 2x2 planlama (5 sayfa -> 2 yaprak)
+            st_nup = PrintSettings(layout_mode="multiple", nup_preset="4", paper_key="A4")
+            nup_sheets, nup_pages, nup_err = build_sheet_plans(st_nup, t_pr.engine, 0)
+            assert nup_err is None and len(nup_pages) == 5 and len(nup_sheets) == 2
+            assert nup_sheets[0].cells == [0, 1, 2, 3]
+            assert nup_sheets[1].cells == [4, None, None, None]
+
+            # Kitapçık (5 sayfa -> 8'e tamamlanır -> 4 yüz: Ön1 [None, 0], Arka1 [1, None], Ön2 [None, 2], Arka2 [3, 4])
+            st_book = PrintSettings(layout_mode="booklet", booklet_subset="both", booklet_binding="left")
+            book_sheets, _, book_err = build_sheet_plans(st_book, t_pr.engine, 0)
+            assert book_err is None and len(book_sheets) == 4
+            assert book_sheets[0].cells == [None, 0]
+            assert book_sheets[3].cells == [3, 4]
+
+            # Özel yazdırma diyaloğu etkileşim ve önizleme testi
+            pr_dlg = CustomPrintDialog(
+                t_pr.engine, current_page=1, state_mgr=win.state_mgr, theme_name="dark", parent=win
+            )
+            pr_dlg.show()
+            QTest.qWait(120)
+            assert pr_dlg.sheet_pos_lbl.text() == "1 / 5"
+            pr_dlg.rb_custom.setChecked(True)
+            pr_dlg.range_edit.setText("1-4")
+            pr_dlg.subset_combo.setCurrentIndex(pr_dlg.subset_combo.findData("odd"))
+            pr_dlg._rebuild_plan_and_preview()
+            assert len(pr_dlg._sheets) == 2 and pr_dlg._selected_pages == [0, 2]
+            pr_dlg.btn_mode_multi.click()
+            pr_dlg._rebuild_plan_and_preview()
+            assert len(pr_dlg._sheets) == 1
+            pr_dlg.gray_cb.setChecked(True)
+            pr_dlg._rebuild_plan_and_preview()
+            pr_dlg.grab()  # paintEvent + preview_canvas render doğrulaması
+            pr_dlg.close()
+
+            # Sanal PDF yazıcısı ile gerçek PDF dosyası üretimi
+            out_print_pdf = tmp_dir / "yazdirma_cikti.pdf"
+            st_pdf = PrintSettings(
+                printer_name=PDF_VIRTUAL_PRINTER,
+                layout_mode="multiple",
+                nup_preset="2",
+                grayscale=True,
+                draw_border=True,
+                dpi=150,
+            )
+            pdf_sheets, _, pdf_err = build_sheet_plans(st_pdf, t_pr.engine, 0)
+            assert pdf_err is None and len(pdf_sheets) == 3
+            ok_pr, msg_pr = execute_print_job(
+                t_pr.engine, st_pdf, pdf_sheets, parent=win, output_pdf_path=str(out_print_pdf)
+            )
+            assert ok_pr, f"PDF yazdırma başarısız: {msg_pr}"
+            assert out_print_pdf.is_file() and out_print_pdf.stat().st_size > 1000
+            printed_doc = fitz.open(str(out_print_pdf))
+            assert len(printed_doc) == 3
+            printed_doc.close()
+
+            win._close_tab(0)
+            QTest.qWait(80)
+
             win._toggle_ui_theme()
             QTest.qWait(100)
             snap("05_welcome_light")

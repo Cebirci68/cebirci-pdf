@@ -338,6 +338,113 @@ def run_tests() -> None:
         assert is_newer_version("1.2.0", "1.2.0") is False
         assert is_newer_version("1.1.9", "1.2.0") is False
 
+        # 12. 90° döndürülmüş sayfa koordinatları (karartma, vurgu, resim taşıma, filigran, sayfa numarası)
+        rot_pdf = tmp_dir / "rot90.pdf"
+        rdoc = fitz.open()
+        rp = rdoc.new_page(width=400, height=600)
+        rp.insert_text(fitz.Point(50, 80), "GIZLI_METIN", fontsize=14, fontname=tag, fontfile=fpath)
+        red_pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 40, 40), False)
+        red_pix.set_rect(red_pix.irect, (255, 0, 0))
+        rp.insert_image(fitz.Rect(50, 200, 150, 300), pixmap=red_pix)
+        rp.set_rotation(90)
+        rdoc.save(str(rot_pdf))
+        rdoc.close()
+
+        re_eng = PdfEngine(str(rot_pdf))
+        rhits = re_eng.search_all("GIZLI_METIN")
+        assert len(rhits) == 1
+        vis_r = rhits[0].rect
+        re_eng.apply_redaction(0, vis_r)
+        assert "GIZLI_METIN" not in re_eng.get_page_text(0), "Döndürülmüş sayfada karartma metni silmedi"
+
+        re_hl = PdfEngine(str(rot_pdf))
+        re_hl.add_highlight(0, vis_r)
+        hl_ann = re_hl.get_page_annots(0)[0]
+        assert abs(hl_ann.rect.x0 - vis_r.x0) < 12 and abs(hl_ann.rect.y0 - vis_r.y0) < 12
+
+        r_imgs = re_hl.get_page_images(0)
+        assert len(r_imgs) == 1 and re_hl.doc[0].rect.contains(r_imgs[0].rect)
+        target_img_r = fitz.Rect(20, 20, 120, 120)
+        re_hl.transform_image(0, r_imgs[0].xref, target_img_r, smask=r_imgs[0].smask, old_rect=r_imgs[0].rect)
+        chk_pix = re_hl.doc[0].get_pixmap(clip=target_img_r, alpha=False)
+        red_px = sum(
+            1 for idx in range(0, len(chk_pix.samples), 3)
+            if chk_pix.samples[idx] > 200 and chk_pix.samples[idx + 1] < 60
+        )
+        assert red_px > 100, "Döndürülmüş sayfada taşınan resim hedef konumda görünmüyor"
+
+        re_hl.add_watermark("ÇOK UZUN TÜRKÇE FİLİGRAN METNİ ÖRNEĞİDİR")
+        re_hl.add_page_numbers()
+        pn_blocks = [b for b in re_hl.get_text_blocks(0) if "1 / 1" in b.text]
+        assert pn_blocks and pn_blocks[0].rect.y0 > 300, "Döndürülmüş sayfada sayfa numarası alt banda yerleşmedi"
+        re_eng.close()
+        re_hl.close()
+
+        # 13. Türkçe büyük/küçük harf duyarsız arama ve Bul & Değiştir
+        tr_pdf = tmp_dir / "tr_case.pdf"
+        tdoc = fitz.open()
+        tpg = tdoc.new_page()
+        tpg.insert_text(fitz.Point(50, 80), "İSTANBUL ve ISPARTA", fontsize=14, fontname=tag, fontfile=fpath)
+        tdoc.save(str(tr_pdf))
+        tdoc.close()
+        tre = PdfEngine(str(tr_pdf))
+        assert len(tre.search_all("istanbul")) == 1
+        assert len(tre.search_all("ısparta")) == 1
+        assert tre.replace_all_text("istanbul", "Ankara") == 1
+        assert "Ankara" in tre.get_page_text(0)
+        tre.close()
+
+        # 14. Şifreli PDF kaydetme koruması ve hatalı save() kurtarması
+        enc_pdf = tmp_dir / "enc_keep.pdf"
+        e_eng = PdfEngine(str(tr_pdf))
+        e_eng.save(str(enc_pdf), password="parola123")
+        e_eng.close()
+        e_eng2 = PdfEngine(str(enc_pdf), password="parola123")
+        e_eng2.add_sticky_note(0, fitz.Point(100, 120), "not")
+        e_eng2.save()
+        e_eng2.close()
+        chk_enc = fitz.open(str(enc_pdf))
+        assert chk_enc.needs_pass, "Ctrl+S sonrası şifreli PDF şifresiz kaydedildi!"
+        chk_enc.close()
+
+        e_fail = PdfEngine(str(tr_pdf))
+        bad_dir = tmp_dir / "not_a_file_dir"
+        bad_dir.mkdir()
+        try:
+            e_fail.save(str(bad_dir))
+            assert False, "Klasör üzerine kayıt hata vermeliydi"
+        except Exception:
+            assert not e_fail.doc.is_closed, "Başarısız save() sonrası doc kapalı kaldı!"
+            leftover = [p for p in tmp_dir.iterdir() if ".tmp." in p.name]
+            assert not leftover, f"Geçici dosya temizlenmedi: {leftover}"
+        e_fail.close()
+
+        # 15. Excel çakışan birleştirme yok + Flow fallback DOCX testi
+        ov_pdf = tmp_dir / "overlap_xlsx.pdf"
+        odoc = fitz.open()
+        opg = odoc.new_page(width=500, height=500)
+        opg.insert_text(fitz.Point(100, 100), "RightCol", fontsize=12, fontname=tag, fontfile=fpath)
+        opg.insert_text(fitz.Point(20, 100), "VeryLongSpanningTextAcrossColumns", fontsize=12, fontname=tag, fontfile=fpath)
+        opg.insert_text(fitz.Point(20, 116), "Second line of same paragraph", fontsize=12, fontname=tag, fontfile=fpath)
+        opg.insert_image(fitz.Rect(20, 160, 140, 240), filename=str(png_path))
+        odoc.save(str(ov_pdf))
+        odoc.close()
+        ove = PdfEngine(str(ov_pdf))
+        ov_xlsx = tmp_dir / "ov.xlsx"
+        ove.export_to_xlsx(str(ov_xlsx))
+        wb_ov = openpyxl.load_workbook(str(ov_xlsx))
+        merges = list(wb_ov.active.merged_cells.ranges)
+        for i in range(len(merges)):
+            for j in range(i + 1, len(merges)):
+                assert merges[i].isdisjoint(merges[j]), f"Çakışan Excel birleştirmesi: {merges[i]} vs {merges[j]}"
+
+        from cebirci_pdf.docx_exporter import _export_flow_fallback
+
+        fb_docx = tmp_dir / "flow_fb.docx"
+        _export_flow_fallback(ove.doc, str(fb_docx), [0])
+        assert fb_docx.is_file() and fb_docx.stat().st_size > 1000
+        ove.close()
+
     print("✓ Tüm PdfEngine ve StateManager testleri başarıyla geçti.")
 
 

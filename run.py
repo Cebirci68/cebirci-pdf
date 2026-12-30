@@ -5,21 +5,76 @@ from __future__ import annotations
 
 import getpass
 import os
+import re
 import sys
+import tempfile
+import traceback
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QFont, QIcon
-from PyQt6.QtWidgets import QApplication
+
+def _report_startup_error(exc: BaseException) -> None:
+    """Başlangıç hatasını günlüğe yazar ve Windows'ta kullanıcıya uyarı penceresi gösterir."""
+    tb_text = traceback.format_exc()
+    print(tb_text, file=sys.stderr)
+    log_path = Path(tempfile.gettempdir()) / "cebirci-pdf-error.log"
+    try:
+        log_path.write_text(tb_text, encoding="utf-8")
+    except Exception:
+        pass
+
+    if sys.platform == "win32" and "--self-test-ui" not in sys.argv:
+        try:
+            import ctypes
+
+            message = (
+                f"Cebirci PDF başlatılırken bir hata oluştu:\n\n"
+                f"{type(exc).__name__}: {exc}\n\n"
+                f"Ayrıntılı günlük: {log_path}"
+            )
+            ctypes.windll.user32.MessageBoxW(0, message, "Cebirci PDF — Başlatma Hatası", 0x10)
+        except Exception:
+            pass
+
 
 try:
-    from PyQt6.QtNetwork import QLocalServer, QLocalSocket
-except ImportError:
-    QLocalServer = None  # type: ignore[assignment]
-    QLocalSocket = None  # type: ignore[assignment]
+    from PyQt6.QtCore import Qt, QTimer, QUrl
+    from PyQt6.QtGui import QFont, QIcon
+    from PyQt6.QtWidgets import QApplication
 
-from cebirci_pdf import APP_ID, APP_NAME
-from cebirci_pdf.main_window import MainWindow
+    try:
+        from PyQt6.QtNetwork import QLocalServer, QLocalSocket
+    except ImportError:
+        QLocalServer = None  # type: ignore[assignment]
+        QLocalSocket = None  # type: ignore[assignment]
+
+    from cebirci_pdf import APP_ID, APP_NAME
+    from cebirci_pdf.main_window import MainWindow
+except Exception as exc:
+    if __name__ == "__main__":
+        _report_startup_error(exc)
+        raise SystemExit(1)
+    raise
+
+
+def _safe_user_tag() -> str:
+    raw = getpass.getuser() or "user"
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "_", raw)
+    return cleaned or "user"
+
+
+def _resolve_input_path(arg: str) -> str | None:
+    s = (arg or "").strip()
+    if not s:
+        return None
+    if s.startswith("file://"):
+        local = QUrl(s).toLocalFile()
+        if not local:
+            local = unquote(urlparse(s).path)
+        s = local
+    if os.path.isfile(s):
+        return os.path.abspath(s)
+    return None
 
 
 def _setup_single_instance(
@@ -36,7 +91,7 @@ def _setup_single_instance(
     ):
         return False, None
 
-    server_name = f"cebirci-pdf-{getpass.getuser()}"
+    server_name = f"cebirci-pdf-{_safe_user_tag()}"
     sock = QLocalSocket()
     sock.connectToServer(server_name)
     if sock.waitForConnected(300):
@@ -75,7 +130,7 @@ def main() -> int:
 
     args = [a for a in sys.argv[1:] if a != "--self-test-ui"]
     self_test_ui = "--self-test-ui" in sys.argv[1:]
-    files = [os.path.abspath(a) for a in args if os.path.isfile(a)]
+    files = [p for p in (_resolve_input_path(a) for a in args) if p is not None]
 
     forwarded, server = _setup_single_instance(app, files, self_test_ui)
     if forwarded:
@@ -112,9 +167,9 @@ def main() -> int:
                         b.append(rest)
                     text = b"".join(b).decode("utf-8", errors="ignore")
                     for line in text.splitlines():
-                        p = line.strip()
-                        if p and p != "__ACTIVATE__" and os.path.isfile(p):
-                            win.open_pdf(p)
+                        resolved = _resolve_input_path(line)
+                        if resolved and line.strip() != "__ACTIVATE__":
+                            win.open_pdf(resolved)
                     win.setWindowState(
                         (win.windowState() & ~Qt.WindowState.WindowMinimized)
                         | Qt.WindowState.WindowActive
@@ -137,4 +192,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except SystemExit:
+        raise
+    except Exception as exc:
+        _report_startup_error(exc)
+        raise SystemExit(1)

@@ -625,6 +625,7 @@ class PdfCanvasWidget(QWidget):
 
         self.engine: PdfEngine | None = None
         self.canvas_bg: QColor = QColor("#0b0d11")
+        self._icon_color: str = "#c3cad6"
         self.zoom: float = 1.25
         self.fit_mode: str = "fit_width"  # manual, fit_width, fit_page
         self.view_mode: str = "continuous"  # continuous, single, two_page
@@ -1327,10 +1328,10 @@ class PdfCanvasWidget(QWidget):
                                 fc = QColor(r_col)
                                 fc.setAlpha(70)
                                 painter.setBrush(fc)
-                            painter.setPen(QPen(r_col, self.stroke_width))
+                            painter.setPen(QPen(r_col, self.stroke_width * lay.scale))
                             painter.drawEllipse(wr)
                         elif self.active_tool == "arrow":
-                            painter.setPen(QPen(r_col, self.stroke_width))
+                            painter.setPen(QPen(r_col, self.stroke_width * lay.scale))
                             painter.drawLine(
                                 QPointF(lay.rect.left() + p1.x * lay.scale, lay.rect.top() + p1.y * lay.scale),
                                 QPointF(lay.rect.left() + p2.x * lay.scale, lay.rect.top() + p2.y * lay.scale),
@@ -1340,7 +1341,7 @@ class PdfCanvasWidget(QWidget):
                                 fc = QColor(r_col)
                                 fc.setAlpha(70)
                                 painter.setBrush(fc)
-                            painter.setPen(QPen(r_col, self.stroke_width))
+                            painter.setPen(QPen(r_col, self.stroke_width * lay.scale))
                             painter.drawRect(wr)
 
     # ------------------------------------------------------------------
@@ -1437,8 +1438,7 @@ class PdfCanvasWidget(QWidget):
         if not self.edit_mode:
             self.selection_bar.hide()
             if self.read_mode == "snapshot":
-                self._text_sel_rect = None
-                self._text_sel_page = None
+                self.clear_read_selection()
                 self._snap_page = lay.page_idx
                 self._snap_start = pdf_pt
                 self._snap_rect = fitz.Rect(pdf_pt.x, pdf_pt.y, pdf_pt.x, pdf_pt.y)
@@ -1542,23 +1542,26 @@ class PdfCanvasWidget(QWidget):
 
         if self.active_tool == "stamp":
             if self.pending_stamp is not None:
-                png_bytes, aspect = self.pending_stamp
-                pw, ph = self.engine.page_size(lay.page_idx)
-                w_pt = min(170.0, max(70.0, pw * 0.24))
-                h_pt = max(28.0, w_pt / max(0.3, aspect))
-                x0 = max(6.0, min(pdf_pt.x - w_pt / 2.0, pw - w_pt - 6.0))
-                y0 = max(6.0, min(pdf_pt.y - h_pt / 2.0, ph - h_pt - 6.0))
-                target = fitz.Rect(x0, y0, x0 + w_pt, y0 + h_pt)
-                self.engine.insert_image_bytes(lay.page_idx, target, png_bytes, keep_proportion=True)
-                self.invalidate_overlays()
-                for im in reversed(self._get_images(lay.page_idx)):
-                    if abs(im.rect.x0 - target.x0) < 12 and abs(im.rect.y0 - target.y0) < 12:
-                        self._selected_image = (lay.page_idx, im)
-                        self._image_live_rect = fitz.Rect(im.rect)
-                        break
-                self.document_modified.emit()
-                self._reposition_image_bar()
-                self.status_message.emit("İmza/Damga yerleştirildi. Köşelerinden boyutlandırabilirsiniz.")
+                try:
+                    png_bytes, aspect = self.pending_stamp
+                    pw, ph = self.engine.page_size(lay.page_idx)
+                    w_pt = min(170.0, max(70.0, pw * 0.24))
+                    h_pt = max(28.0, w_pt / max(0.3, aspect))
+                    x0 = max(6.0, min(pdf_pt.x - w_pt / 2.0, pw - w_pt - 6.0))
+                    y0 = max(6.0, min(pdf_pt.y - h_pt / 2.0, ph - h_pt - 6.0))
+                    target = fitz.Rect(x0, y0, x0 + w_pt, y0 + h_pt)
+                    self.engine.insert_image_bytes(lay.page_idx, target, png_bytes, keep_proportion=True)
+                    self.invalidate_overlays()
+                    for im in reversed(self._get_images(lay.page_idx)):
+                        if abs(im.rect.x0 - target.x0) < 12 and abs(im.rect.y0 - target.y0) < 12:
+                            self._selected_image = (lay.page_idx, im)
+                            self._image_live_rect = fitz.Rect(im.rect)
+                            break
+                    self.document_modified.emit()
+                    self._reposition_image_bar()
+                    self.status_message.emit("İmza/Damga yerleştirildi. Köşelerinden boyutlandırabilirsiniz.")
+                except Exception as exc:
+                    self.status_message.emit(f"İmza/Damga yerleştirilemedi: {exc}")
             else:
                 self.status_message.emit("Önce İmza/Damga penceresinden seçim yapın.")
             return
@@ -1567,10 +1570,13 @@ class PdfCanvasWidget(QWidget):
             self._eraser_active = True
             self._eraser_pos = (lay.page_idx, pdf_pt)
             er_r = fitz.Rect(pdf_pt.x - 10, pdf_pt.y - 10, pdf_pt.x + 10, pdf_pt.y + 10)
-            if self.engine.erase_at(lay.page_idx, er_r) > 0:
-                self.invalidate_overlays()
-                self.document_modified.emit()
-                self.status_message.emit("Çizim/açıklama silindi.")
+            try:
+                if self.engine.erase_at(lay.page_idx, er_r) > 0:
+                    self.invalidate_overlays()
+                    self.document_modified.emit()
+                    self.status_message.emit("Çizim/açıklama silindi.")
+            except Exception as exc:
+                self.status_message.emit(f"Silme hatası: {exc}")
             self.update()
             return
 
@@ -1595,10 +1601,13 @@ class PdfCanvasWidget(QWidget):
         if self.active_tool == "note":
             text, ok = QInputDialog.getMultiLineText(self, "Yapışkan Not", "Not içeriği:")
             if ok and text.strip():
-                self.engine.add_sticky_note(lay.page_idx, pdf_pt, text)
-                self.invalidate_overlays()
-                self.document_modified.emit()
-                self.status_message.emit("Not eklendi.")
+                try:
+                    self.engine.add_sticky_note(lay.page_idx, pdf_pt, text)
+                    self.invalidate_overlays()
+                    self.document_modified.emit()
+                    self.status_message.emit("Not eklendi.")
+                except Exception as exc:
+                    self.status_message.emit(f"Not eklenemedi: {exc}")
             return
 
         if self.active_tool in ("highlight", "pen", "rect", "ellipse", "arrow", "redact", "whiteout", "crop"):
@@ -1756,9 +1765,12 @@ class PdfCanvasWidget(QWidget):
                 self._eraser_pos = (lay_er.page_idx, pt_er)
                 if self._eraser_active:
                     er_r = fitz.Rect(pt_er.x - 10, pt_er.y - 10, pt_er.x + 10, pt_er.y + 10)
-                    if self.engine.erase_at(lay_er.page_idx, er_r) > 0:
-                        self.invalidate_overlays()
-                        self.document_modified.emit()
+                    try:
+                        if self.engine.erase_at(lay_er.page_idx, er_r) > 0:
+                            self.invalidate_overlays()
+                            self.document_modified.emit()
+                    except Exception as exc:
+                        self.status_message.emit(f"Silme hatası: {exc}")
                 self.update()
             return
         # Okuma modunda ekran görüntüsü alanı seçme
@@ -1894,19 +1906,22 @@ class PdfCanvasWidget(QWidget):
                 or abs(new_rect.width - orig.width) > 1.0
                 or abs(new_rect.height - orig.height) > 1.0
             ):
-                self.engine.update_annot(p_idx, ann_item.xref, new_rect=new_rect)
-                self.invalidate_overlays()
-                for updated in self._get_annots(p_idx):
-                    if (
-                        abs(updated.rect.x0 - new_rect.x0) < 6
-                        and abs(updated.rect.y0 - new_rect.y0) < 6
-                    ):
-                        self._selected_annot = (p_idx, updated)
-                        self._annot_live_rect = fitz.Rect(updated.rect)
-                        break
-                self._reposition_annot_bar()
-                self.document_modified.emit()
-                self.status_message.emit("Nesne güncellendi.")
+                try:
+                    self.engine.update_annot(p_idx, ann_item.xref, new_rect=new_rect)
+                    self.invalidate_overlays()
+                    for updated in self._get_annots(p_idx):
+                        if (
+                            abs(updated.rect.x0 - new_rect.x0) < 6
+                            and abs(updated.rect.y0 - new_rect.y0) < 6
+                        ):
+                            self._selected_annot = (p_idx, updated)
+                            self._annot_live_rect = fitz.Rect(updated.rect)
+                            break
+                    self._reposition_annot_bar()
+                    self.document_modified.emit()
+                    self.status_message.emit("Nesne güncellendi.")
+                except Exception as exc:
+                    self.status_message.emit(f"Nesne güncellenemedi: {exc}")
             return
 
         # Resim boyutlandırma/taşıma bitişi -> PDF'e işle
@@ -1923,26 +1938,29 @@ class PdfCanvasWidget(QWidget):
                 or abs(new_rect.width - orig.width) > 1.0
                 or abs(new_rect.height - orig.height) > 1.0
             ):
-                self.engine.transform_image(
-                    p_idx,
-                    img_item.xref,
-                    new_rect,
-                    smask=img_item.smask,
-                    old_rect=orig,
-                )
-                self.invalidate_overlays()
-                for updated in self._get_images(p_idx):
-                    if (
-                        abs(updated.rect.x0 - new_rect.x0) < 8
-                        and abs(updated.rect.y0 - new_rect.y0) < 8
-                        and abs(updated.rect.width - new_rect.width) < 8
-                    ):
-                        self._selected_image = (p_idx, updated)
-                        self._image_live_rect = fitz.Rect(updated.rect)
-                        break
-                self._reposition_image_bar()
-                self.document_modified.emit()
-                self.status_message.emit("Resim konumu/boyutu güncellendi.")
+                try:
+                    self.engine.transform_image(
+                        p_idx,
+                        img_item.xref,
+                        new_rect,
+                        smask=img_item.smask,
+                        old_rect=orig,
+                    )
+                    self.invalidate_overlays()
+                    for updated in self._get_images(p_idx):
+                        if (
+                            abs(updated.rect.x0 - new_rect.x0) < 8
+                            and abs(updated.rect.y0 - new_rect.y0) < 8
+                            and abs(updated.rect.width - new_rect.width) < 8
+                        ):
+                            self._selected_image = (p_idx, updated)
+                            self._image_live_rect = fitz.Rect(updated.rect)
+                            break
+                    self._reposition_image_bar()
+                    self.document_modified.emit()
+                    self.status_message.emit("Resim konumu/boyutu güncellendi.")
+                except Exception as exc:
+                    self.status_message.emit(f"Resim güncellenemedi: {exc}")
             return
 
         # Okuma modunda ekran görüntüsü bitişi -> panoya kopyala
@@ -1989,49 +2007,52 @@ class PdfCanvasWidget(QWidget):
             if len(pts) >= 2:
                 p1, p2 = pts[0], pts[-1]
                 r = fitz.Rect(min(p1.x, p2.x), min(p1.y, p2.y), max(p1.x, p2.x), max(p1.y, p2.y))
-                if self.active_tool == "pen":
-                    self.engine.add_ink_stroke(p_idx, [(p.x, p.y) for p in pts], self.tool_color, self.stroke_width)
-                elif self.active_tool == "highlight" and r.width > 4 and r.height > 4:
-                    self.engine.add_highlight(p_idx, r, self.highlight_color)
-                elif self.active_tool == "redact" and r.width > 4 and r.height > 4:
-                    self.engine.apply_redaction(p_idx, r)
-                elif self.active_tool == "whiteout" and r.width > 4 and r.height > 4:
-                    self.engine.apply_whiteout(p_idx, r)
-                    self.status_message.emit("Alan beyazlatılarak temizlendi.")
-                elif self.active_tool == "crop" and r.width > 24 and r.height > 24:
-                    menu = QMenu(self)
-                    act_one = QAction("Yalnızca Bu Sayfayı Kırp", self)
-                    act_all = QAction("Tüm Sayfaları Bu Alana Kırp", self)
-                    act_cancel = QAction("İptal", self)
-                    menu.addAction(act_one)
-                    menu.addAction(act_all)
-                    menu.addSeparator()
-                    menu.addAction(act_cancel)
-                    chosen = menu.exec(event.globalPosition().toPoint())
-                    if chosen is act_one or chosen is act_all:
-                        self.engine.crop_page(p_idx, r, all_pages=(chosen is act_all))
-                        self.invalidate_overlays()
-                        self.relayout()
-                        self.document_modified.emit()
-                        self.status_message.emit("Sayfa kırpıldı.")
-                    self.update()
-                    return
-                elif self.active_tool in ("rect", "ellipse", "arrow") and (r.width > 4 or r.height > 4):
-                    fill_rgb = self.tool_color if (self.fill_shape and self.active_tool in ("rect", "ellipse")) else None
-                    fill_op = 0.25 if fill_rgb is not None else 1.0
-                    self.engine.add_shape(
-                        p_idx,
-                        self.active_tool,
-                        p1,
-                        p2,
-                        self.tool_color,
-                        self.stroke_width,
-                        fill_rgb=fill_rgb,
-                        fill_opacity=fill_op,
-                    )
+                try:
+                    if self.active_tool == "pen":
+                        self.engine.add_ink_stroke(p_idx, [(p.x, p.y) for p in pts], self.tool_color, self.stroke_width)
+                    elif self.active_tool == "highlight" and r.width > 4 and r.height > 4:
+                        self.engine.add_highlight(p_idx, r, self.highlight_color)
+                    elif self.active_tool == "redact" and r.width > 4 and r.height > 4:
+                        self.engine.apply_redaction(p_idx, r)
+                    elif self.active_tool == "whiteout" and r.width > 4 and r.height > 4:
+                        self.engine.apply_whiteout(p_idx, r)
+                        self.status_message.emit("Alan beyazlatılarak temizlendi.")
+                    elif self.active_tool == "crop" and r.width > 24 and r.height > 24:
+                        menu = QMenu(self)
+                        act_one = QAction("Yalnızca Bu Sayfayı Kırp", self)
+                        act_all = QAction("Tüm Sayfaları Bu Alana Kırp", self)
+                        act_cancel = QAction("İptal", self)
+                        menu.addAction(act_one)
+                        menu.addAction(act_all)
+                        menu.addSeparator()
+                        menu.addAction(act_cancel)
+                        chosen = menu.exec(event.globalPosition().toPoint())
+                        if chosen is act_one or chosen is act_all:
+                            self.engine.crop_page(p_idx, r, all_pages=(chosen is act_all))
+                            self.invalidate_overlays()
+                            self.relayout()
+                            self.document_modified.emit()
+                            self.status_message.emit("Sayfa kırpıldı.")
+                        self.update()
+                        return
+                    elif self.active_tool in ("rect", "ellipse", "arrow") and (r.width > 4 or r.height > 4):
+                        fill_rgb = self.tool_color if (self.fill_shape and self.active_tool in ("rect", "ellipse")) else None
+                        fill_op = 0.25 if fill_rgb is not None else 1.0
+                        self.engine.add_shape(
+                            p_idx,
+                            self.active_tool,
+                            p1,
+                            p2,
+                            self.tool_color,
+                            self.stroke_width,
+                            fill_rgb=fill_rgb,
+                            fill_opacity=fill_op,
+                        )
 
-                self.invalidate_overlays()
-                self.document_modified.emit()
+                    self.invalidate_overlays()
+                    self.document_modified.emit()
+                except Exception as exc:
+                    self.status_message.emit(f"İşlem hatası: {exc}")
             self.update()
 
     def _reposition_text_format_bar(self) -> None:
@@ -2129,41 +2150,44 @@ class PdfCanvasWidget(QWidget):
             ty1 = (cw.bottom() - lay.rect.top()) / lay.scale
             target_rect = fitz.Rect(tx0, ty0, max(tx0 + 40.0, tx1), max(ty0 + 20.0, ty1))
 
-        if is_new:
-            self.engine.add_text_box(
-                p_idx,
-                target_rect,
-                new_text,
-                font_size,
-                color_rgb,
-                bold,
-                italic,
-                align,
-                underline=underline,
-                font_family=font_family,
-                fill_bg=fill_bg,
-            )
-            self.status_message.emit("Yeni metin eklendi.")
-        else:
-            self.engine.edit_text_block(
-                p_idx,
-                orig_rect,
-                new_text,
-                font_size,
-                color_rgb,
-                bold,
-                italic,
-                align,
-                fill_bg=fill_bg,
-                target_rect=target_rect,
-                underline=underline,
-                font_family=font_family,
-                origin_y=orig_item.origin_y if orig_item.line_count <= 1 else None,
-            )
-            self.status_message.emit("Metin güncellendi.")
-        self._close_inline_editor()
-        self.invalidate_overlays()
-        self.document_modified.emit()
+        try:
+            if is_new:
+                self.engine.add_text_box(
+                    p_idx,
+                    target_rect,
+                    new_text,
+                    font_size,
+                    color_rgb,
+                    bold,
+                    italic,
+                    align,
+                    underline=underline,
+                    font_family=font_family,
+                    fill_bg=fill_bg,
+                )
+                self.status_message.emit("Yeni metin eklendi.")
+            else:
+                self.engine.edit_text_block(
+                    p_idx,
+                    orig_rect,
+                    new_text,
+                    font_size,
+                    color_rgb,
+                    bold,
+                    italic,
+                    align,
+                    fill_bg=fill_bg,
+                    target_rect=target_rect,
+                    underline=underline,
+                    font_family=font_family,
+                    origin_y=orig_item.origin_y if orig_item.line_count <= 1 else None,
+                )
+                self.status_message.emit("Metin güncellendi.")
+            self._close_inline_editor()
+            self.invalidate_overlays()
+            self.document_modified.emit()
+        except Exception as exc:
+            self.status_message.emit(f"Metin kaydedilemedi: {exc}")
 
     def _on_inline_text_deleted(self) -> None:
         if self.engine is None or self._editing_target is None:
@@ -2396,11 +2420,11 @@ class PdfCanvasWidget(QWidget):
         menu = QMenu(self)
         if not self.edit_mode:
             if self.has_text_selection():
-                act_copy = QAction(get_icon("copy", "#cbd5e1", 16), "Kopyala\tCtrl+C", self)
+                act_copy = QAction(get_icon("copy", self._icon_color, 16), "Kopyala\tCtrl+C", self)
                 act_copy.triggered.connect(self.copy_selected_text)
                 menu.addAction(act_copy)
 
-                act_hl = QAction(get_icon("highlight", "#cbd5e1", 16), "Seçili Alanı Vurgula", self)
+                act_hl = QAction(get_icon("highlight", self._icon_color, 16), "Seçili Alanı Vurgula", self)
                 act_hl.triggered.connect(self._highlight_selection)
                 menu.addAction(act_hl)
 
@@ -2438,11 +2462,14 @@ class PdfCanvasWidget(QWidget):
     def _highlight_selection(self) -> None:
         if self.engine is None or self._text_sel_page is None or not self.has_text_selection():
             return
-        for s_rect in self._selected_char_rects():
-            self.engine.add_highlight(self._text_sel_page, s_rect, self.highlight_color)
-        self.clear_read_selection()
-        self.invalidate_overlays()
-        self.document_modified.emit()
+        try:
+            for s_rect in self._selected_char_rects():
+                self.engine.add_highlight(self._text_sel_page, s_rect, self.highlight_color)
+            self.clear_read_selection()
+            self.invalidate_overlays()
+            self.document_modified.emit()
+        except Exception as exc:
+            self.status_message.emit(f"Vurgulama hatası: {exc}")
 
     def keyPressEvent(self, event: Any) -> None:
         if event.key() == Qt.Key.Key_Space:

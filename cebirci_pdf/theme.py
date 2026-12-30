@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import getpass
-import tempfile
 from pathlib import Path
 
+from PyQt6.QtCore import QStandardPaths
 from PyQt6.QtGui import QColor, QPalette
 
 from .icons import svg_markup
@@ -101,7 +100,9 @@ def build_palette(theme: str = "dark") -> QPalette:
 
 def _qss_assets(theme: str) -> dict[str, str]:
     c = colors(theme)
-    asset_dir = Path(tempfile.gettempdir()) / f"cebirci-pdf-qss-{getpass.getuser()}" / theme
+    cache_root = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
+    base_dir = Path(cache_root) if cache_root else (Path.home() / ".cache" / "cebirci-pdf")
+    asset_dir = base_dir / "qss" / theme
     asset_dir.mkdir(parents=True, exist_ok=True)
 
     specs = {
@@ -584,5 +585,76 @@ def get_stylesheet(theme: str = "dark") -> str:
     QSplitter::handle {{
         background-color: {c["border"]};
         width: 1px;
+    }}
+
+    QFrame#printCard {{
+        background-color: {c["surface"]};
+        border: 1px solid {c["border"]};
+        border-radius: 10px;
+    }}
+
+    QLabel#printSectionTitle {{
+        font-size: 12px;
+        font-weight: 700;
+        color: {c["text"]};
+    }}
+
+    QLabel#printErrorLabel {{
+        color: {c["danger"]};
+        font-size: 11px;
+        font-weight: 500;
+    }}
+
+    QPushButton#printModeBtn {{
+        background-color: {c["surface_alt"]};
+        color: {c["text_muted"]};
+        border: 1px solid {c["border"]};
+        border-radius: 8px;
+        padding: 5px 10px;
+        font-size: 12px;
+        font-weight: 600;
+    }}
+
+    QPushButton#printModeBtn:hover {{
+        background-color: {c["surface_hover"]};
+        color: {c["text"]};
+    }}
+
+    QPushButton#printModeBtn:checked {{
+        background-color: {c["accent_soft"]};
+        color: {c["accent"]};
+        border: 1px solid {c["accent"]};
+    }}
+
+    QFrame#printPreviewPanel {{
+        background-color: {c["canvas_bg"]};
+        border: 1px solid {c["border"]};
+        border-radius: 10px;
+    }}
+
+    QFrame#printPreviewHeader, QFrame#printPreviewFooter {{
+        background-color: {c["surface"]};
+        border: none;
+    }}
+
+    QFrame#printPreviewHeader {{
+        border-bottom: 1px solid {c["border"]};
+        border-top-left-radius: 10px;
+        border-top-right-radius: 10px;
+    }}
+
+    QFrame#printPreviewFooter {{
+        border-top: 1px solid {c["border"]};
+        border-bottom-left-radius: 10px;
+        border-bottom-right-radius: 10px;
+    }}
+
+    QScrollArea#printSettingsScroll {{
+        background-color: transparent;
+        border: none;
+    }}
+
+    QScrollArea#printSettingsScroll > QWidget > QWidget {{
+        background-color: transparent;
     }}
     """
