@@ -172,12 +172,20 @@ jobs:
           $manifest = (Get-Content -Raw -Encoding UTF8 'windows\msix\AppxManifest.xml.template').Replace('__VERSION__', $appVer)
           Set-Content -Encoding UTF8 "$stageDir\AppxManifest.xml" -Value $manifest
 
-          # 10. Locate makeappx.exe and pack MSIX
+          # 10. Generate PRI resource index for high-DPI scale/targetsize icons and pack MSIX
           $makeAppx = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe' |
             Sort-Object FullName -Descending |
             Select-Object -First 1
           if (-not $makeAppx) {
             throw 'Windows SDK makeappx.exe bulunamadı.'
+          }
+          $makePri = Join-Path $makeAppx.DirectoryName 'makepri.exe'
+          if (Test-Path $makePri) {
+            Write-Host "PRI kaynağı oluşturuluyor: $makePri"
+            & $makePri createconfig /cf "$buildDir\priconfig.xml" /dq tr-TR /o
+            if ($LASTEXITCODE -ne 0) { throw 'makepri createconfig başarısız oldu.' }
+            & $makePri new /pr $stageDir /cf "$buildDir\priconfig.xml" /mn "$stageDir\AppxManifest.xml" /of "$stageDir\resources.pri" /o
+            if ($LASTEXITCODE -ne 0) { throw 'makepri new başarısız oldu.' }
           }
           $outMsix = "$distDir\Cebirci-PDF-$appVer-x64.msix"
           Write-Host "MSIX paketleniyor: $outMsix ($($makeAppx.FullName))"
