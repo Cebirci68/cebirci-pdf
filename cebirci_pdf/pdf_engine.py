@@ -294,12 +294,17 @@ class PdfEngine:
 
         self.dirty = False
         self.revision = 0
-        self._undo_dir = tempfile.mkdtemp(prefix="cebirci_undo_")
+        self._undo_dir: str | None = None
         self._undo_seq = 0
         self._undo_stack: list[str] = []
         self._redo_stack: list[str] = []
         self._render_cache: OrderedDict[tuple[int, float, str, int], QImage] = OrderedDict()
         self._thumb_cache: OrderedDict[tuple[int, int, int], QImage] = OrderedDict()
+
+    def _ensure_undo_dir(self) -> str:
+        if self._undo_dir is None:
+            self._undo_dir = tempfile.mkdtemp(prefix="cebirci_undo_")
+        return self._undo_dir
 
     def close(self) -> None:
         self._render_cache.clear()
@@ -310,7 +315,9 @@ class PdfEngine:
             self.doc.close()
         except Exception:
             pass
-        shutil.rmtree(self._undo_dir, ignore_errors=True)
+        if self._undo_dir is not None:
+            shutil.rmtree(self._undo_dir, ignore_errors=True)
+            self._undo_dir = None
 
     @property
     def page_count(self) -> int:
@@ -327,7 +334,7 @@ class PdfEngine:
 
     def _save_snapshot_file(self) -> str:
         self._undo_seq += 1
-        snap_path = os.path.join(self._undo_dir, f"snap_{self._undo_seq}.pdf")
+        snap_path = os.path.join(self._ensure_undo_dir(), f"snap_{self._undo_seq}.pdf")
         self.doc.save(snap_path, garbage=0, deflate=True)
         return snap_path
 

@@ -43,6 +43,7 @@
         <uap:Extension Category="windows.fileTypeAssociation">
           <uap:FileTypeAssociation Name="cebirci-pdf-document">
             <uap:DisplayName>PDF Belgesi</uap:DisplayName>
+            <uap:Logo>Assets\PdfDocLogo.png</uap:Logo>
             <uap:SupportedFileTypes>
               <uap:FileType>.pdf</uap:FileType>
             </uap:SupportedFileTypes>

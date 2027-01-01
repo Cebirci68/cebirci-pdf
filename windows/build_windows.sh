@@ -120,16 +120,18 @@ cp -f "$PROJECT_DIR/LICENSE" "$STAGE_DIR/"
 cp -f "$PROJECT_DIR/THIRD_PARTY_LICENSES.md" "$STAGE_DIR/"
 find "$STAGE_DIR/cebirci_pdf" -type d -name "__pycache__" -prune -exec rm -rf {} +
 
-# 4b. Yerel Windows GUI başlatıcısı (CebirciPDF.exe) derle
+# 4b. Yerel Windows GUI başlatıcısı (CebirciPDF.exe — tek süreçli Py_Main + hızlı Named Pipe IPC) derle
 echo "Yerel Windows başlatıcısı (CebirciPDF.exe) derleniyor..."
 llvm-dlltool -m i386:x86-64 -d "$WIN_DIR/kernel32.def" -l "$WIN_DIR/build/kernel32.lib"
 llvm-dlltool -m i386:x86-64 -d "$WIN_DIR/user32.def" -l "$WIN_DIR/build/user32.lib"
+llvm-dlltool -m i386:x86-64 -d "$WIN_DIR/python312.def" -l "$WIN_DIR/build/python312.lib"
 llvm-rc -I "$PROJECT_DIR/assets" /FO "$WIN_DIR/build/launcher.res" "$WIN_DIR/launcher.rc"
 clang --target=x86_64-pc-windows-msvc -Os -ffreestanding -fno-builtin -fno-stack-protector -mno-stack-arg-probe \
     -c "$WIN_DIR/launcher.c" -o "$WIN_DIR/build/launcher.obj"
 lld-link /subsystem:windows /entry:entry /nodefaultlib \
     /out:"$STAGE_DIR/CebirciPDF.exe" \
-    "$WIN_DIR/build/launcher.obj" "$WIN_DIR/build/launcher.res" "$WIN_DIR/build/kernel32.lib" "$WIN_DIR/build/user32.lib"
+    "$WIN_DIR/build/launcher.obj" "$WIN_DIR/build/launcher.res" \
+    "$WIN_DIR/build/kernel32.lib" "$WIN_DIR/build/user32.lib" "$WIN_DIR/build/python312.lib"
 
 if [[ ! -f "$STAGE_DIR/CebirciPDF.exe" ]]; then
     echo "HATA: $STAGE_DIR/CebirciPDF.exe oluşturulamadı!" >&2
@@ -174,9 +176,13 @@ WIN_OUT="$(winepath -w "$OUT_DIR")"
 WIN_ICON="$(winepath -w "$PROJECT_DIR/assets/cebirci-pdf.ico")"
 WIN_ISS="$(winepath -w "$WIN_DIR/cebirci-pdf.iss")"
 
-echo "Windows Python 3.12 bayt kodu (.pyc) ön-derleniyor ve içe aktarma testi yapılıyor..."
-wine "$WIN_STAGE\\python.exe" -m compileall -q -f "$WIN_STAGE\\cebirci_pdf" "$WIN_STAGE\\run.py"
-wine "$WIN_STAGE\\python.exe" -c "import PyQt6.sip, pymupdf, docx, openpyxl, PIL; print('WIN_IMPORTS_OK')"
+echo "Windows Python 3.12 bayt kodu (.pyc, unchecked-hash) tüm paketler için ön-derleniyor..."
+wine "$WIN_STAGE\\python.exe" -m compileall --invalidation-mode unchecked-hash -q -f \
+    "$WIN_STAGE\\cebirci_pdf" "$WIN_STAGE\\run.py" "$WIN_STAGE\\Lib\\site-packages"
+test -f "$STAGE_DIR/Lib/site-packages/pymupdf/__pycache__/mupdf.cpython-312.pyc" || { echo "HATA: pymupdf .pyc ön-derleme eksik!" >&2; exit 1; }
+wine "$WIN_STAGE\\python.exe" -B -c "import PyQt6.sip, pymupdf, docx, openpyxl, PIL; print('WIN_IMPORTS_OK')"
+echo "CebirciPDF.exe (tek süreçli başlatıcı) Wine smoke testi çalıştırılıyor..."
+CEBIRCI_PDF_NO_SINGLE=1 wine "$WIN_STAGE\\CebirciPDF.exe" --smoke-launcher
 compgen -G "$PYQT_DIR/sip*.pyd" >/dev/null || { echo "HATA: Eksik PyQt6 modülü: sip*.pyd" >&2; exit 1; }
 test -f "$STAGE_DIR/msvcp140.dll" || { echo "HATA: Eksik CRT DLL: msvcp140.dll" >&2; exit 1; }
 for req in QtCore.pyd QtGui.pyd QtWidgets.pyd QtSvg.pyd QtPrintSupport.pyd QtNetwork.pyd; do

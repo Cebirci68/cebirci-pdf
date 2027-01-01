@@ -46,28 +46,16 @@ from PyQt6.QtWidgets import (
 )
 
 from . import APP_NAME, __version__
-from .dialogs import (
-    DocxExportDialog,
-    MergeDialog,
-    PageNumberDialog,
-    PasswordDialog,
-    PropertiesDialog,
-    ShortcutsDialog,
-    SignatureStampDialog,
-    SplitDialog,
-    WatermarkDialog,
-    WelcomeWidget,
-)
 from .icons import get_icon, swatch_icon
-from .print_dialog import CustomPrintDialog
 from .state import StateManager
 from .theme import build_palette, colors, get_stylesheet
-from .updater import RELEASES_LATEST_URL, UpdateCheckWorker, is_windows_store_app
 
 if TYPE_CHECKING:
     from .canvas import PdfScrollArea
+    from .dialogs import WelcomeWidget
     from .pdf_engine import PdfEngine, SearchHit
     from .sidebar import PdfSidebar
+    from .updater import UpdateCheckWorker
 
 _PRESET_COLORS: list[tuple[str, str]] = [
     ("Kırmızı", "#ef4444"),
@@ -323,10 +311,10 @@ class PdfDocumentTab(QWidget):
             self._restoring = False
             self.state_changed.emit()
 
-        QTimer.singleShot(40, _restore_pos)
+        QTimer.singleShot(0, _restore_pos)
 
     def persist_state(self) -> None:
-        if self._restoring:
+        if self._restoring or self.engine.doc.is_closed:
             return
         vbar = self.scroll_area.verticalScrollBar()
         max_v = max(1, vbar.maximum())
@@ -598,6 +586,14 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
 
         self._tool_color: tuple[float, float, float] = (0.23, 0.51, 0.96)
+        self._stroke_width: float = 2.5
+        self._fill_shape: bool = False
+        self._active_edit_tool: str = "select_edit"
+        self._edit_bar: QWidget | None = None
+        self._edit_icon_buttons: list[tuple[QAbstractButton, str, int]] = []
+        self._more_menu_built: bool = False
+        self.act_sidebar: QAction | None = None
+        self.welcome: WelcomeWidget | None = None
         self._presentation: dict[str, Any] | None = None
         self._update_worker: UpdateCheckWorker | None = None
 
@@ -608,9 +604,12 @@ class MainWindow(QMainWindow):
 
         valid_files = [p for p in (initial_files or []) if os.path.isfile(p)]
         if valid_files:
+            self.stack.setCurrentWidget(self.tabs)
             QTimer.singleShot(0, lambda fs=valid_files: [self.open_pdf(p) for p in fs])
+        else:
+            self._ensure_welcome()
+            self._refresh_welcome()
 
-        self._refresh_welcome()
         self._sync_toolbar_from_tab()
 
         if (
@@ -815,26 +814,19 @@ class MainWindow(QMainWindow):
         self.menu_btn.setIconSize(QSize(18, 18))
         self.menu_btn.setFixedSize(34, 32)
         self.menu_btn.setToolTip("Diğer İşlemler")
-        self.menu_btn.setMenu(self._build_more_menu())
+        self._more_menu = QMenu(self)
+        self._more_menu.aboutToShow.connect(self._prepare_more_menu)
+        self.menu_btn.setMenu(self._more_menu)
         self._icon_buttons.append((self.menu_btn, "more", 18))
         self.main_tb.addWidget(self.menu_btn)
 
-        # Merkezi Alan: Düzenle Çubuğu + (WelcomeWidget | TabWidget)
+        # Merkezi Alan: Düzenle Çubuğu (tembel) + (WelcomeWidget [tembel] | TabWidget)
         central = QWidget()
-        c_lay = QVBoxLayout(central)
-        c_lay.setContentsMargins(0, 0, 0, 0)
-        c_lay.setSpacing(0)
-
-        self.edit_bar = self._build_edit_toolbar()
-        self.edit_bar.hide()
-        c_lay.addWidget(self.edit_bar)
+        self._central_layout = QVBoxLayout(central)
+        self._central_layout.setContentsMargins(0, 0, 0, 0)
+        self._central_layout.setSpacing(0)
 
         self.stack = QStackedWidget()
-        self.welcome = WelcomeWidget(icon=self.windowIcon())
-        self.welcome.open_requested.connect(self._open_file_dialog)
-        self.welcome.file_selected.connect(self.open_pdf)
-        self.welcome.remove_recent_requested.connect(self._remove_recent)
-        self.welcome.clear_recent_requested.connect(self._clear_recent)
 
         self.tabs = QTabWidget()
         self.tabs.setObjectName("docTabs")
@@ -847,12 +839,44 @@ class MainWindow(QMainWindow):
         self.tabs.tabCloseRequested.connect(self._close_tab)
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
-        self.stack.addWidget(self.welcome)
         self.stack.addWidget(self.tabs)
-        c_lay.addWidget(self.stack, 1)
+        self._central_layout.addWidget(self.stack, 1)
 
         self.setCentralWidget(central)
         self.statusBar().showMessage(f"{APP_NAME} v{__version__} hazır.")
+
+    def _ensure_welcome(self) -> WelcomeWidget:
+        if self.welcome is None:
+            from .dialogs import WelcomeWidget
+
+            self.welcome = WelcomeWidget(icon=self.windowIcon())
+            self.welcome.open_requested.connect(self._open_file_dialog)
+            self.welcome.file_selected.connect(self.open_pdf)
+            self.welcome.remove_recent_requested.connect(self._remove_recent)
+            self.welcome.clear_recent_requested.connect(self._clear_recent)
+            self.welcome.apply_theme(colors(self.state_mgr.ui_theme))
+            self.stack.insertWidget(0, self.welcome)
+        return self.welcome
+
+    def _ensure_edit_bar(self) -> QWidget:
+        if self._edit_bar is None:
+            self._edit_bar = self._build_edit_toolbar()
+            self._edit_bar.hide()
+            self._central_layout.insertWidget(0, self._edit_bar)
+            self._apply_edit_bar_icons(colors(self.state_mgr.ui_theme))
+        return self._edit_bar
+
+    def _apply_edit_bar_icons(self, c: dict[str, str]) -> None:
+        for btn, name, size in self._edit_icon_buttons:
+            btn.setIcon(
+                get_icon(
+                    name,
+                    color=c["icon"],
+                    size=size,
+                    on_color=c["icon_on"],
+                    disabled_color=c["icon_disabled"],
+                )
+            )
 
     def _build_edit_toolbar(self) -> QWidget:
         scroll = QScrollArea()
@@ -901,7 +925,7 @@ class MainWindow(QMainWindow):
                 btn.setChecked(True)
             btn.clicked.connect(lambda _c=False, t=tid: self._select_edit_tool(t))
             self.tool_group.addButton(btn)
-            self._icon_buttons.append((btn, tid, 15))
+            self._edit_icon_buttons.append((btn, tid, 15))
             lay.addWidget(btn)
 
         lay.addStretch()
@@ -945,8 +969,16 @@ class MainWindow(QMainWindow):
         scroll.setWidget(bar)
         return scroll
 
-    def _build_more_menu(self) -> QMenu:
-        menu = QMenu(self)
+    def _prepare_more_menu(self) -> None:
+        if not self._more_menu_built:
+            self._populate_more_menu(self._more_menu)
+            self._more_menu_built = True
+        if self.act_sidebar is not None:
+            tab = self.current_tab()
+            self.act_sidebar.setEnabled(tab is not None)
+            self.act_sidebar.setChecked(tab.sidebar.isVisible() if tab is not None else False)
+
+    def _populate_more_menu(self, menu: QMenu) -> None:
 
         act_save_as = QAction("Farklı Kaydet... (Ctrl+Shift+S)", self)
         act_save_as.triggered.connect(self._save_as)
@@ -1019,14 +1051,17 @@ class MainWindow(QMainWindow):
         menu.addAction(act_fs)
 
         act_help = QAction("Klavye Kısayolları (F1)", self)
-        act_help.triggered.connect(lambda: ShortcutsDialog(self).exec())
+        act_help.triggered.connect(self._show_shortcuts)
         menu.addAction(act_help)
 
         act_update = QAction("Güncellemeleri Denetle...", self)
         act_update.triggered.connect(lambda: self._start_update_check(manual=True))
         menu.addAction(act_update)
 
-        return menu
+    def _show_shortcuts(self) -> None:
+        from .dialogs import ShortcutsDialog
+
+        ShortcutsDialog(self).exec()
 
     def _bind_shortcuts(self) -> None:
         bindings = [
@@ -1055,7 +1090,7 @@ class MainWindow(QMainWindow):
             ("F9", self._toggle_sidebar),
             ("F11", self._toggle_fullscreen),
             ("Escape", self._on_escape),
-            ("F1", lambda: ShortcutsDialog(self).exec()),
+            ("F1", self._show_shortcuts),
         ]
         for seq, fn in bindings:
             sc = QShortcut(QKeySequence(seq), self)
@@ -1076,10 +1111,15 @@ class MainWindow(QMainWindow):
         else:
             tab.canvas.read_mode = "text_select"
         tab.canvas.tool_color = self._tool_color
-        tab.canvas.stroke_width = float(self.width_spin.value())
-        tab.canvas.fill_shape = self.fill_shape_btn.isChecked()
-        checked_btn = self.tool_group.checkedButton()
-        tool_id = str(checked_btn.property("tool_id")) if checked_btn else "select_edit"
+        if self._edit_bar is not None:
+            tab.canvas.stroke_width = float(self.width_spin.value())
+            tab.canvas.fill_shape = self.fill_shape_btn.isChecked()
+            checked_btn = self.tool_group.checkedButton()
+            tool_id = str(checked_btn.property("tool_id")) if checked_btn else self._active_edit_tool
+        else:
+            tab.canvas.stroke_width = self._stroke_width
+            tab.canvas.fill_shape = self._fill_shape
+            tool_id = self._active_edit_tool
         tab.canvas.set_active_tool(tool_id)
         tab.canvas.set_edit_mode(self.edit_toggle_btn.isChecked())
 
@@ -1151,9 +1191,12 @@ class MainWindow(QMainWindow):
         self._refresh_welcome()
 
     def _refresh_welcome(self) -> None:
-        self.welcome.refresh_recent(self.state_mgr.get_recent_files())
         if self.tabs.count() == 0:
-            self.stack.setCurrentWidget(self.welcome)
+            welcome = self._ensure_welcome()
+            welcome.refresh_recent(self.state_mgr.get_recent_files())
+            self.stack.setCurrentWidget(welcome)
+        elif self.welcome is not None:
+            self.welcome.refresh_recent(self.state_mgr.get_recent_files())
 
     def _close_current_tab(self) -> None:
         idx = self.tabs.currentIndex()
@@ -1186,6 +1229,9 @@ class MainWindow(QMainWindow):
                 except Exception as exc:
                     QMessageBox.critical(self, "Kayıt Hatası", f"Dosya kaydedilemedi:\n{exc}")
                     return
+        tab._save_timer.stop()
+        tab._indicator_timer.stop()
+        tab.sidebar._thumb_timer.stop()
         tab.persist_state()
         tab.engine.close()
         self.tabs.removeTab(idx)
@@ -1231,16 +1277,19 @@ class MainWindow(QMainWindow):
         ):
             w.setEnabled(has_doc)
 
-        self.act_sidebar.setEnabled(has_doc)
+        if self.act_sidebar is not None:
+            self.act_sidebar.setEnabled(has_doc)
         if not tab:
-            self.act_sidebar.setChecked(False)
+            if self.act_sidebar is not None:
+                self.act_sidebar.setChecked(False)
             self.page_input.setText("0")
             self.page_total_lbl.setText("/ 0")
             self.setWindowTitle(APP_NAME)
             return
 
         self.setWindowTitle(f"{os.path.basename(tab.engine.path)} — {APP_NAME}")
-        self.act_sidebar.setChecked(tab.sidebar.isVisible())
+        if self.act_sidebar is not None:
+            self.act_sidebar.setChecked(tab.sidebar.isVisible())
         self.save_btn.setEnabled(tab.engine.dirty)
         self.undo_btn.setEnabled(tab.engine.can_undo)
         self.redo_btn.setEnabled(tab.engine.can_redo)
@@ -1360,7 +1409,10 @@ class MainWindow(QMainWindow):
             tab._rotate_page(tab.canvas.current_page, 90)
 
     def _on_edit_mode_toggled(self, checked: bool) -> None:
-        self.edit_bar.setVisible(checked)
+        if checked:
+            self._ensure_edit_bar()
+        if self._edit_bar is not None:
+            self._edit_bar.setVisible(checked)
         tab = self.current_tab()
         if tab:
             tab.canvas.set_edit_mode(checked)
@@ -1373,10 +1425,13 @@ class MainWindow(QMainWindow):
             self.statusBar().clearMessage()
 
     def _select_edit_tool(self, tool_id: str) -> None:
+        self._active_edit_tool = tool_id
         if tool_id == "stamp":
             tab = self.current_tab()
             if tab is None:
                 return
+            from .dialogs import SignatureStampDialog
+
             dlg = SignatureStampDialog(self)
             if dlg.exec() == dlg.DialogCode.Accepted and dlg.result_png:
                 for i in range(self.tabs.count()):
@@ -1386,10 +1441,12 @@ class MainWindow(QMainWindow):
                         w.canvas.set_active_tool("stamp")
                 self.statusBar().showMessage("İmza/Damgayı yerleştirmek için sayfada istediğiniz yere tıklayın.", 6000)
             else:
-                for btn in self.tool_group.buttons():
-                    if str(btn.property("tool_id")) == "select_edit":
-                        btn.setChecked(True)
-                        break
+                self._active_edit_tool = "select_edit"
+                if self._edit_bar is not None:
+                    for btn in self.tool_group.buttons():
+                        if str(btn.property("tool_id")) == "select_edit":
+                            btn.setChecked(True)
+                            break
                 for i in range(self.tabs.count()):
                     w = self.tabs.widget(i)
                     if isinstance(w, PdfDocumentTab):
@@ -1402,6 +1459,7 @@ class MainWindow(QMainWindow):
                 w.canvas.set_active_tool(tool_id)
 
     def _on_fill_shape_toggled(self, checked: bool) -> None:
+        self._fill_shape = checked
         for i in range(self.tabs.count()):
             w = self.tabs.widget(i)
             if isinstance(w, PdfDocumentTab):
@@ -1412,7 +1470,8 @@ class MainWindow(QMainWindow):
             return
         rgb = (chosen.redF(), chosen.greenF(), chosen.blueF())
         self._tool_color = rgb
-        self.color_pick_btn.setIcon(swatch_icon(chosen.name(), 16))
+        if self._edit_bar is not None:
+            self.color_pick_btn.setIcon(swatch_icon(chosen.name(), 16))
         for i in range(self.tabs.count()):
             w = self.tabs.widget(i)
             if isinstance(w, PdfDocumentTab):
@@ -1425,6 +1484,7 @@ class MainWindow(QMainWindow):
             self._set_tool_color(chosen)
 
     def _on_stroke_width_changed(self, val: float) -> None:
+        self._stroke_width = val
         for i in range(self.tabs.count()):
             w = self.tabs.widget(i)
             if isinstance(w, PdfDocumentTab):
@@ -1468,6 +1528,8 @@ class MainWindow(QMainWindow):
         tab = self.current_tab()
         if not tab:
             return
+        from .dialogs import WatermarkDialog
+
         dlg = WatermarkDialog(tab.engine.page_count, self)
         if dlg.exec() != dlg.DialogCode.Accepted:
             return
@@ -1492,6 +1554,8 @@ class MainWindow(QMainWindow):
         tab = self.current_tab()
         if not tab:
             return
+        from .dialogs import PageNumberDialog
+
         dlg = PageNumberDialog(tab.engine.page_count, self)
         if dlg.exec() != dlg.DialogCode.Accepted:
             return
@@ -1613,6 +1677,8 @@ class MainWindow(QMainWindow):
         tab = self.current_tab()
         if not tab:
             return
+        from .dialogs import PasswordDialog
+
         dlg = PasswordDialog(self)
         if dlg.exec() != dlg.DialogCode.Accepted:
             return
@@ -1644,6 +1710,8 @@ class MainWindow(QMainWindow):
         tab = self.current_tab()
         if not tab:
             return
+        from .print_dialog import CustomPrintDialog
+
         dlg = CustomPrintDialog(
             engine=tab.engine,
             current_page=tab.canvas.current_page,
@@ -1658,6 +1726,8 @@ class MainWindow(QMainWindow):
         tab = self.current_tab()
         if not tab:
             return
+        from .dialogs import MergeDialog
+
         dlg = MergeDialog(tab.canvas.current_page, tab.engine.page_count, self)
         if dlg.exec() != dlg.DialogCode.Accepted or not dlg.selected_files:
             return
@@ -1697,6 +1767,8 @@ class MainWindow(QMainWindow):
         tab = self.current_tab()
         if not tab:
             return
+        from .dialogs import SplitDialog
+
         dlg = SplitDialog(tab.canvas.current_page, tab.engine.page_count, self)
         if dlg.exec() != dlg.DialogCode.Accepted:
             return
@@ -1722,6 +1794,8 @@ class MainWindow(QMainWindow):
         tab = self.current_tab()
         if not tab:
             return
+        from .dialogs import DocxExportDialog
+
         dlg = DocxExportDialog(tab.engine.page_count, tab.canvas.current_page, self)
         if dlg.exec() != dlg.DialogCode.Accepted:
             return
@@ -1772,6 +1846,8 @@ class MainWindow(QMainWindow):
         tab = self.current_tab()
         if not tab:
             return
+        from .dialogs import PropertiesDialog
+
         dlg = PropertiesDialog(
             tab.engine.path,
             tab.engine.page_count,
@@ -1804,7 +1880,10 @@ class MainWindow(QMainWindow):
                 )
             )
 
-        self.welcome.apply_theme(c)
+        self._apply_edit_bar_icons(c)
+
+        if self.welcome is not None:
+            self.welcome.apply_theme(c)
         for i in range(self.tabs.count()):
             w = self.tabs.widget(i)
             if isinstance(w, PdfDocumentTab):
@@ -1853,7 +1932,8 @@ class MainWindow(QMainWindow):
             tab.sidebar.hide()
             tab.find_bar.hide()
             self.main_tb.hide()
-            self.edit_bar.hide()
+            if self._edit_bar is not None:
+                self._edit_bar.hide()
             self.statusBar().hide()
             self.tabs.tabBar().hide()
             tab.set_view_mode("single")
@@ -1870,7 +1950,8 @@ class MainWindow(QMainWindow):
             self.main_tb.show()
             self.statusBar().show()
             self.tabs.tabBar().show()
-            self.edit_bar.setVisible(self.edit_toggle_btn.isChecked())
+            if self._edit_bar is not None:
+                self._edit_bar.setVisible(self.edit_toggle_btn.isChecked())
             ptab = prev["tab"]
             if self.tabs.indexOf(ptab) >= 0:
                 ptab.sidebar.setVisible(bool(prev["sidebar"]))
@@ -1938,6 +2019,8 @@ class MainWindow(QMainWindow):
         event.accept()
 
     def _start_update_check(self, manual: bool = False) -> None:
+        from .updater import UpdateCheckWorker, is_windows_store_app
+
         if is_windows_store_app():
             if manual:
                 QMessageBox.information(
@@ -1983,6 +2066,8 @@ class MainWindow(QMainWindow):
         worker.start()
 
     def _on_update_available(self, info: dict[str, Any]) -> None:
+        from .updater import RELEASES_LATEST_URL
+
         new_ver = str(info.get("version") or "").strip()
         msg = str(info.get("message") or "").strip()
         if sys.platform == "win32":

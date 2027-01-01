@@ -3,18 +3,28 @@
 
 from __future__ import annotations
 
-import getpass
 import os
 import re
 import sys
-import tempfile
-import traceback
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+
+if __name__ == "__main__" and "--smoke-launcher" in sys.argv[1:]:
+    import PyQt6.sip  # noqa: F401
+    import docx  # noqa: F401
+    import openpyxl  # noqa: F401
+    import PIL  # noqa: F401
+    import pymupdf  # noqa: F401
+
+    assert os.environ.get("PYTHONDONTWRITEBYTECODE") == "1", "PYTHONDONTWRITEBYTECODE != 1"
+    print("LAUNCHER_SMOKE_OK", sys.executable, sys.argv[1:])
+    raise SystemExit(0)
 
 
 def _report_startup_error(exc: BaseException) -> None:
     """Başlangıç hatasını günlüğe yazar ve Windows'ta kullanıcıya uyarı penceresi gösterir."""
+    import tempfile
+    import traceback
+
     tb_text = traceback.format_exc()
     print(tb_text, file=sys.stderr)
     log_path = Path(tempfile.gettempdir()) / "cebirci-pdf-error.log"
@@ -38,18 +48,11 @@ def _report_startup_error(exc: BaseException) -> None:
 
 
 try:
-    from PyQt6.QtCore import Qt, QTimer, QUrl
+    from PyQt6.QtCore import Qt, QTimer
     from PyQt6.QtGui import QFont, QIcon
     from PyQt6.QtWidgets import QApplication
 
-    try:
-        from PyQt6.QtNetwork import QLocalServer, QLocalSocket
-    except ImportError:
-        QLocalServer = None  # type: ignore[assignment]
-        QLocalSocket = None  # type: ignore[assignment]
-
     from cebirci_pdf import APP_ID, APP_NAME
-    from cebirci_pdf.main_window import MainWindow
 except Exception as exc:
     if __name__ == "__main__":
         _report_startup_error(exc)
@@ -58,7 +61,7 @@ except Exception as exc:
 
 
 def _safe_user_tag() -> str:
-    raw = getpass.getuser() or "user"
+    raw = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
     cleaned = re.sub(r"[^A-Za-z0-9_-]", "_", raw)
     return cleaned or "user"
 
@@ -68,6 +71,9 @@ def _resolve_input_path(arg: str) -> str | None:
     if not s:
         return None
     if s.startswith("file://"):
+        from urllib.parse import unquote, urlparse
+        from PyQt6.QtCore import QUrl
+
         local = QUrl(s).toLocalFile()
         if not local:
             local = unquote(urlparse(s).path)
@@ -77,64 +83,113 @@ def _resolve_input_path(arg: str) -> str | None:
     return None
 
 
-def _setup_single_instance(
-    app: QApplication,
-    files: list[str],
-    self_test_ui: bool,
-) -> tuple[bool, object | None]:
-    """Tek örnek çalışmasını yönetir; mevcut örneğe yönlendirildiyse True döner."""
-    if (
-        self_test_ui
-        or os.environ.get("CEBIRCI_PDF_NO_SINGLE") == "1"
-        or QLocalServer is None
-        or QLocalSocket is None
-    ):
-        return False, None
+def _try_forward_to_existing(files: list[str], server_name: str) -> bool:
+    """Çalışan bir Cebirci PDF örneği varsa dosya yollarını iletip True döner."""
+    try:
+        from PyQt6.QtNetwork import QLocalSocket
+    except ImportError:
+        return False
 
-    server_name = f"cebirci-pdf-{_safe_user_tag()}"
     sock = QLocalSocket()
     sock.connectToServer(server_name)
-    if sock.waitForConnected(300):
+    if sock.waitForConnected(200):
         payload = "\n".join(files or ["__ACTIVATE__"]).encode("utf-8")
         sock.write(payload)
         sock.flush()
-        sock.waitForBytesWritten(1000)
+        sock.waitForBytesWritten(800)
         sock.disconnectFromServer()
-        return True, None
+        return True
+    return False
+
+
+def _start_ipc_server(app: QApplication, win: object, server_name: str) -> object | None:
+    """Yeni açılan PDF dosyalarını mevcut pencereye almak için yerel IPC sunucusu başlatır."""
+    try:
+        from PyQt6.QtNetwork import QLocalServer
+    except ImportError:
+        return None
 
     server = QLocalServer(app)
     if not server.listen(server_name):
         QLocalServer.removeServer(server_name)
-        server.listen(server_name)
-    return False, server
+        if not server.listen(server_name):
+            return None
+
+    def _on_new_connection() -> None:
+        while server.hasPendingConnections():
+            conn = server.nextPendingConnection()
+            if conn is None:
+                continue
+            buf: list[bytes] = []
+
+            def _read_chunk(c=conn, b=buf) -> None:
+                data = bytes(c.readAll())
+                if data:
+                    b.append(data)
+
+            def _on_disc(c=conn, b=buf) -> None:
+                rest = bytes(c.readAll())
+                if rest:
+                    b.append(rest)
+                text = b"".join(b).decode("utf-8", errors="ignore")
+                for line in text.splitlines():
+                    resolved = _resolve_input_path(line)
+                    if resolved and line.strip() != "__ACTIVATE__":
+                        win.open_pdf(resolved)  # type: ignore[attr-defined]
+                win.setWindowState(  # type: ignore[attr-defined]
+                    (win.windowState() & ~Qt.WindowState.WindowMinimized)  # type: ignore[attr-defined]
+                    | Qt.WindowState.WindowActive
+                )
+                win.raise_()  # type: ignore[attr-defined]
+                win.activateWindow()  # type: ignore[attr-defined]
+                c.deleteLater()
+
+            conn.readyRead.connect(_read_chunk)
+            conn.disconnected.connect(_on_disc)
+
+    server.newConnection.connect(_on_new_connection)
+    return server
 
 
 def main() -> int:
     if sys.platform == "win32":
-        try:
-            import ctypes
+        # Microsoft Store (MSIX) uygulamasının kendi paket AppUserModelID'sini bozma
+        if "\\windowsapps\\" not in os.path.abspath(sys.executable).lower():
+            try:
+                import ctypes
 
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Cebirci.PDF.1")
-        except Exception:
-            pass
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Cebirci.PDF.1")
+            except Exception:
+                pass
+
+    raw_args = sys.argv[1:]
+    self_test_ui = "--self-test-ui" in raw_args
+    args = [a for a in raw_args if a != "--self-test-ui"]
+    files = [p for p in (_resolve_input_path(a) for a in args) if p is not None]
+
+    single_enabled = (
+        not self_test_ui and os.environ.get("CEBIRCI_PDF_NO_SINGLE") != "1"
+    )
+    server_name = f"cebirci-pdf-{_safe_user_tag()}"
+    ipc_already_checked = os.environ.get("CEBIRCI_PDF_IPC_CHECKED") == "1"
 
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setApplicationName(APP_NAME)
     app.setDesktopFileName(APP_ID)
 
+    # Mevcut örnek kontrolünü MainWindow içe aktarılmadan ÖNCE yap (C başlatıcı zaten baktıysa atla)
+    if single_enabled and not ipc_already_checked:
+        if _try_forward_to_existing(files, server_name):
+            return 0
+
     font = QFont()
-    font.setFamilies(["Noto Sans", "Segoe UI", "DejaVu Sans"])
+    if sys.platform == "win32":
+        font.setFamilies(["Segoe UI", "Noto Sans", "DejaVu Sans"])
+    else:
+        font.setFamilies(["Noto Sans", "Segoe UI", "DejaVu Sans"])
     font.setPointSizeF(10.0)
     app.setFont(font)
-
-    args = [a for a in sys.argv[1:] if a != "--self-test-ui"]
-    self_test_ui = "--self-test-ui" in sys.argv[1:]
-    files = [p for p in (_resolve_input_path(a) for a in args) if p is not None]
-
-    forwarded, server = _setup_single_instance(app, files, self_test_ui)
-    if forwarded:
-        return 0
 
     assets_dir = Path(__file__).resolve().parent / "assets"
     if sys.platform == "win32" and (assets_dir / "cebirci-pdf.ico").is_file():
@@ -145,43 +200,21 @@ def main() -> int:
     if not icon.isNull():
         app.setWindowIcon(icon)
 
+    from cebirci_pdf.main_window import MainWindow
+
     win = MainWindow(initial_files=files, icon=icon)
     win.show()
 
-    if server is not None:
-        def _on_new_connection() -> None:
-            while server.hasPendingConnections():
-                conn = server.nextPendingConnection()
-                if conn is None:
-                    continue
-                buf: list[bytes] = []
+    # IPC sunucusunu ilk pencere çiziminden sonra başlat (QtNetwork.dll başlangıç yolundan çıkar)
+    if single_enabled:
+        ipc_holder: list[object] = []
 
-                def _read_chunk(c=conn, b=buf) -> None:
-                    data = bytes(c.readAll())
-                    if data:
-                        b.append(data)
+        def _deferred_ipc() -> None:
+            srv = _start_ipc_server(app, win, server_name)
+            if srv is not None:
+                ipc_holder.append(srv)
 
-                def _on_disc(c=conn, b=buf) -> None:
-                    rest = bytes(c.readAll())
-                    if rest:
-                        b.append(rest)
-                    text = b"".join(b).decode("utf-8", errors="ignore")
-                    for line in text.splitlines():
-                        resolved = _resolve_input_path(line)
-                        if resolved and line.strip() != "__ACTIVATE__":
-                            win.open_pdf(resolved)
-                    win.setWindowState(
-                        (win.windowState() & ~Qt.WindowState.WindowMinimized)
-                        | Qt.WindowState.WindowActive
-                    )
-                    win.raise_()
-                    win.activateWindow()
-                    c.deleteLater()
-
-                conn.readyRead.connect(_read_chunk)
-                conn.disconnected.connect(_on_disc)
-
-        server.newConnection.connect(_on_new_connection)
+        QTimer.singleShot(50 if ipc_already_checked else 0, _deferred_ipc)
 
     if self_test_ui:
         win.edit_toggle_btn.setChecked(True)

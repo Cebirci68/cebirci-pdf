@@ -147,8 +147,11 @@ jobs:
           Copy-Item -Force 'run.py', 'LICENSE', 'THIRD_PARTY_LICENSES.md' "$stageDir\"
           Get-ChildItem -Path "$stageDir\cebirci_pdf" -Recurse -Directory -Filter '__pycache__' | Remove-Item -Recurse -Force
 
-          # 7. Compile native GUI launcher (CebirciPDF.exe) with MSVC
+          # 7. Compile native single-process GUI launcher (CebirciPDF.exe) with MSVC
           Write-Host 'CebirciPDF.exe derleniyor...'
+          lib.exe /nologo /machine:x64 /def:windows\python312.def /out:"$buildDir\python312.lib"
+          if ($LASTEXITCODE -ne 0) { throw 'lib.exe (python312.def) başarısız oldu.' }
+
           rc.exe /nologo /I assets /fo "$buildDir\launcher.res" windows\launcher.rc
           if ($LASTEXITCODE -ne 0) { throw 'rc.exe başarısız oldu.' }
 
@@ -157,15 +160,26 @@ jobs:
 
           link.exe /nologo /subsystem:windows /entry:entry /nodefaultlib `
             /out:"$stageDir\CebirciPDF.exe" `
-            "$buildDir\launcher.obj" "$buildDir\launcher.res" kernel32.lib user32.lib
+            "$buildDir\launcher.obj" "$buildDir\launcher.res" kernel32.lib user32.lib "$buildDir\python312.lib"
           if ($LASTEXITCODE -ne 0) { throw 'link.exe başarısız oldu.' }
 
-          # 8. Smoke test imports and precompile .pyc
-          Write-Host 'Bayt kodu ön-derleniyor ve içe aktarma testi yapılıyor...'
-          & "$stageDir\python.exe" -m compileall -q -f "$stageDir\cebirci_pdf" "$stageDir\run.py"
+          # 8. Precompile .pyc (unchecked-hash) for app + all site-packages (including pymupdf) and run smoke tests
+          Write-Host 'Bayt kodu (unchecked-hash) tüm paketler için ön-derleniyor ve içe aktarma testi yapılıyor...'
+          & "$stageDir\python.exe" -m compileall --invalidation-mode unchecked-hash -q -f `
+            "$stageDir\cebirci_pdf" "$stageDir\run.py" "$stageDir\Lib\site-packages"
           if ($LASTEXITCODE -ne 0) { throw 'compileall başarısız oldu.' }
-          & "$stageDir\python.exe" -c "import PyQt6.sip, pymupdf, docx, openpyxl, PIL; print('WIN_IMPORTS_OK')"
+          if (-not (Test-Path "$stageDir\Lib\site-packages\pymupdf\__pycache__\mupdf.cpython-312.pyc")) {
+            throw 'pymupdf .pyc ön-derleme eksik.'
+          }
+          & "$stageDir\python.exe" -B -c "import PyQt6.sip, pymupdf, docx, openpyxl, PIL; print('WIN_IMPORTS_OK')"
           if ($LASTEXITCODE -ne 0) { throw 'Windows import smoke test başarısız oldu.' }
+
+          Write-Host 'CebirciPDF.exe (tek süreçli başlatıcı) smoke testi çalıştırılıyor...'
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          $env:CEBIRCI_PDF_NO_UPDATE = '1'
+          $proc = Start-Process -FilePath "$stageDir\CebirciPDF.exe" -ArgumentList '--self-test-ui' -Wait -PassThru
+          Remove-Item Env:QT_QPA_PLATFORM, Env:CEBIRCI_PDF_NO_UPDATE -ErrorAction SilentlyContinue
+          if ($proc.ExitCode -ne 0) { throw "CebirciPDF.exe smoke testi başarısız oldu (ExitCode=$($proc.ExitCode))." }
 
           # 9. Copy MSIX assets (avoid NTFS case-insensitive nesting into existing assets/) and render AppxManifest.xml
           Copy-Item -Force 'windows\msix\Assets\*.png' "$stageDir\assets\"
@@ -186,6 +200,16 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'makepri createconfig başarısız oldu.' }
             & $makePri new /pr $stageDir /cf "$buildDir\priconfig.xml" /mn "$stageDir\AppxManifest.xml" /of "$stageDir\resources.pri" /o
             if ($LASTEXITCODE -ne 0) { throw 'makepri new başarısız oldu.' }
+
+            # PdfDocLogo ve unplated varyantlarının resources.pri içine işlendiğini doğrula
+            $priDump = "$buildDir\pri_dump.xml"
+            & $makePri dump /if "$stageDir\resources.pri" /of $priDump /o
+            if ($LASTEXITCODE -ne 0) { throw 'makepri dump başarısız oldu.' }
+            $priText = Get-Content -Raw -Encoding UTF8 $priDump
+            if ($priText -notmatch 'PdfDocLogo' -or $priText -notmatch 'UNPLATED') {
+              throw 'resources.pri içinde PdfDocLogo veya UNPLATED niteleyicisi bulunamadı!'
+            }
+            Write-Host '✓ resources.pri doğrulandı: PdfDocLogo ve UNPLATED varyantları mevcut.'
           }
           $outMsix = "$distDir\Cebirci-PDF-$appVer-x64.msix"
           Write-Host "MSIX paketleniyor: $outMsix ($($makeAppx.FullName))"
