@@ -2,4 +2,4 @@
 
 APP_NAME = "Cebirci PDF"
 APP_ID = "cebirci-pdf"
-__version__ = "1.2.6"
+__version__ = "1.2.7"

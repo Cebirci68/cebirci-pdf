@@ -52,10 +52,38 @@ THEMES: dict[str, dict[str, str]] = {
     },
 }
 
+PRINT_DIALOG_DARK_COLORS: dict[str, str] = {
+    "bg": "#2b2f36",
+    "surface": "#343942",
+    "surface_alt": "#252930",
+    "surface_hover": "#404754",
+    "border": "#4a5260",
+    "text": "#f0f2f6",
+    "text_muted": "#b2bac6",
+    "accent": "#4c8dff",
+    "accent_hover": "#3b7cf0",
+    "accent_soft": "rgba(76, 141, 255, 0.22)",
+    "canvas_bg": "#22262c",
+    "edit": "#34d399",
+    "edit_soft": "rgba(52, 211, 153, 0.18)",
+    "danger": "#f87171",
+    "icon": "#d4dae3",
+    "icon_on": "#8ab4ff",
+    "icon_disabled": "#666f7d",
+    "indicator_bg": "rgba(34, 38, 44, 0.90)",
+}
+
 
 def colors(theme: str = "dark") -> dict[str, str]:
     """Tema renk sözlüğünü döner (bilinmeyen tema koyu temaya düşer)."""
     return THEMES.get(theme, THEMES["dark"])
+
+
+def print_dialog_colors(theme: str = "dark") -> dict[str, str]:
+    """Yazdırma penceresi renk paletini döner (koyu modda yumuşak koyu gri tonlar)."""
+    if theme == "light":
+        return THEMES["light"]
+    return PRINT_DIALOG_DARK_COLORS
 
 
 def build_palette(theme: str = "dark") -> QPalette:
@@ -98,17 +126,29 @@ def build_palette(theme: str = "dark") -> QPalette:
     return pal
 
 
-def _qss_assets(theme: str) -> dict[str, str]:
-    c = colors(theme)
+def _qss_assets(theme: str, palette_override: dict[str, str] | None = None, ns: str | None = None) -> dict[str, str]:
+    c = palette_override or colors(theme)
     cache_root = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
     base_dir = Path(cache_root) if cache_root else (Path.home() / ".cache" / "cebirci-pdf")
-    asset_dir = base_dir / "qss" / theme
+    asset_dir = base_dir / "qss" / (ns or theme)
     asset_dir.mkdir(parents=True, exist_ok=True)
+
+    check_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" '
+        'fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">'
+        '<polyline points="20 6 9 17 4 12"/></svg>'
+    )
+    radio_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14">'
+        '<circle cx="7" cy="7" r="3.4" fill="#ffffff"/></svg>'
+    )
 
     specs = {
         "chevron_down": ("chevron-down.svg", svg_markup("chevron_down", color=c["text_muted"], size=16)),
         "chevron_up": ("chevron-up.svg", svg_markup("chevron_up", color=c["text_muted"], size=16)),
         "close": ("close.svg", svg_markup("close", color=c["text_muted"], size=14)),
+        "check_white": ("check-white.svg", check_svg),
+        "radio_dot": ("radio-dot.svg", radio_svg),
     }
     paths: dict[str, str] = {}
     for key, (fname, content) in specs.items():
@@ -323,6 +363,79 @@ def get_stylesheet(theme: str = "dark") -> str:
     QComboBox#toolbarCombo:focus, QLineEdit#pageInput:focus {{
         border-color: {c["accent"]};
         background-color: {c["surface_alt"]};
+    }}
+
+    QCheckBox, QRadioButton {{
+        spacing: 8px;
+        color: {c["text"]};
+        padding: 2px 0;
+    }}
+
+    QCheckBox:disabled, QRadioButton:disabled {{
+        color: {c["text_muted"]};
+    }}
+
+    QCheckBox::indicator {{
+        width: 17px;
+        height: 17px;
+        border-radius: 5px;
+        border: 1.5px solid {c["border"]};
+        background-color: {c["surface_alt"]};
+    }}
+
+    QCheckBox::indicator:hover {{
+        border-color: {c["accent"]};
+    }}
+
+    QCheckBox::indicator:checked {{
+        background-color: {c["accent"]};
+        border-color: {c["accent"]};
+        image: url("{a["check_white"]}");
+    }}
+
+    QCheckBox::indicator:disabled {{
+        opacity: 0.5;
+        border-color: {c["border"]};
+    }}
+
+    QRadioButton::indicator {{
+        width: 17px;
+        height: 17px;
+        border-radius: 9px;
+        border: 1.5px solid {c["border"]};
+        background-color: {c["surface_alt"]};
+    }}
+
+    QRadioButton::indicator:hover {{
+        border-color: {c["accent"]};
+    }}
+
+    QRadioButton::indicator:checked {{
+        background-color: {c["accent"]};
+        border-color: {c["accent"]};
+        image: url("{a["radio_dot"]}");
+    }}
+
+    QToolButton#tabSidebarToggleBtn {{
+        background-color: {c["surface_alt"]};
+        border: 1px solid {c["border"]};
+        border-radius: 7px;
+        padding: 5px;
+        margin: 3px 6px 2px 6px;
+    }}
+
+    QToolButton#tabSidebarToggleBtn:hover {{
+        background-color: {c["surface_hover"]};
+        border-color: {c["accent"]};
+    }}
+
+    QToolButton#tabSidebarToggleBtn:checked {{
+        background-color: {c["accent_soft"]};
+        border: 1px solid {c["accent"]};
+    }}
+
+    QTabWidget#docTabs {{
+        background-color: {c["surface"]};
     }}
 
     QTabWidget#docTabs::pane {{
@@ -656,5 +769,341 @@ def get_stylesheet(theme: str = "dark") -> str:
 
     QScrollArea#printSettingsScroll > QWidget > QWidget {{
         background-color: transparent;
+    }}
+    """
+
+
+def get_print_dialog_stylesheet(theme: str = "dark") -> str:
+    """Yazdırma penceresi için yumuşak koyu gri (koyu mod) veya ferah açık tema QSS döner."""
+    c = print_dialog_colors(theme)
+    a = _qss_assets(theme, palette_override=c, ns=f"print_{theme}")
+
+    return f"""
+    QDialog#customPrintDialog {{
+        background-color: {c["bg"]};
+        color: {c["text"]};
+    }}
+
+    QDialog#customPrintDialog QLabel {{
+        color: {c["text"]};
+    }}
+
+    QDialog#customPrintDialog QLabel#mutedLabel {{
+        color: {c["text_muted"]};
+        font-size: 12px;
+    }}
+
+    QDialog#customPrintDialog QLabel#printHintLabel {{
+        color: {c["text_muted"]};
+        font-size: 11px;
+    }}
+
+    QDialog#customPrintDialog QLabel#printSectionTitle {{
+        font-size: 12px;
+        font-weight: 700;
+        color: {c["text"]};
+    }}
+
+    QDialog#customPrintDialog QLabel#printErrorLabel {{
+        color: {c["danger"]};
+        font-size: 11px;
+        font-weight: 600;
+    }}
+
+    QDialog#customPrintDialog QFrame#printCard {{
+        background-color: {c["surface"]};
+        border: 1px solid {c["border"]};
+        border-radius: 10px;
+    }}
+
+    QDialog#customPrintDialog QFrame#printAdvancedBox {{
+        background-color: {c["surface"]};
+        border: 1px solid {c["border"]};
+        border-radius: 10px;
+    }}
+
+    QDialog#customPrintDialog QPushButton {{
+        background-color: {c["surface"]};
+        color: {c["text"]};
+        border: 1px solid {c["border"]};
+        border-radius: 8px;
+        padding: 5px 12px;
+        font-weight: 500;
+    }}
+
+    QDialog#customPrintDialog QPushButton:hover {{
+        background-color: {c["surface_hover"]};
+    }}
+
+    QDialog#customPrintDialog QPushButton:disabled {{
+        color: {c["text_muted"]};
+    }}
+
+    QDialog#customPrintDialog QPushButton#primaryBtn {{
+        background-color: {c["accent"]};
+        color: #ffffff;
+        border: none;
+        padding: 6px 18px;
+        border-radius: 8px;
+        font-size: 13px;
+        font-weight: 600;
+    }}
+
+    QDialog#customPrintDialog QPushButton#primaryBtn:hover {{
+        background-color: {c["accent_hover"]};
+    }}
+
+    QDialog#customPrintDialog QPushButton#primaryBtn:disabled {{
+        background-color: {c["surface_hover"]};
+        color: {c["text_muted"]};
+    }}
+
+    QDialog#customPrintDialog QPushButton#printCompactBtn {{
+        background-color: {c["surface_alt"]};
+        color: {c["text"]};
+        border: 1px solid {c["border"]};
+        border-radius: 7px;
+        padding: 4px 10px;
+        font-size: 12px;
+        font-weight: 500;
+    }}
+
+    QDialog#customPrintDialog QPushButton#printCompactBtn:hover {{
+        background-color: {c["surface_hover"]};
+    }}
+
+    QDialog#customPrintDialog QPushButton#printModeBtn {{
+        background-color: {c["surface_alt"]};
+        color: {c["text_muted"]};
+        border: 1px solid {c["border"]};
+        border-radius: 7px;
+        padding: 4px 8px;
+        font-size: 12px;
+        font-weight: 600;
+    }}
+
+    QDialog#customPrintDialog QPushButton#printModeBtn:hover {{
+        background-color: {c["surface_hover"]};
+        color: {c["text"]};
+    }}
+
+    QDialog#customPrintDialog QPushButton#printModeBtn:checked {{
+        background-color: {c["accent"]};
+        color: #ffffff;
+        border: 1px solid {c["accent"]};
+    }}
+
+    QDialog#customPrintDialog QPushButton#printAccordionBtn {{
+        background-color: transparent;
+        color: {c["text"]};
+        border: none;
+        border-radius: 7px;
+        padding: 4px 6px;
+        text-align: left;
+        font-size: 12px;
+        font-weight: 600;
+    }}
+
+    QDialog#customPrintDialog QPushButton#printAccordionBtn:hover {{
+        background-color: {c["surface_hover"]};
+    }}
+
+    QDialog#customPrintDialog QPushButton#printSubToggleBtn {{
+        background-color: transparent;
+        color: {c["text_muted"]};
+        border: none;
+        border-radius: 6px;
+        padding: 2px 4px;
+        text-align: left;
+        font-size: 12px;
+        font-weight: 500;
+    }}
+
+    QDialog#customPrintDialog QPushButton#printSubToggleBtn:hover {{
+        color: {c["text"]};
+        background-color: {c["surface_hover"]};
+    }}
+
+    QDialog#customPrintDialog QLineEdit,
+    QDialog#customPrintDialog QAbstractSpinBox,
+    QDialog#customPrintDialog QComboBox {{
+        background-color: {c["surface_alt"]};
+        color: {c["text"]};
+        border: 1px solid {c["border"]};
+        border-radius: 6px;
+        padding: 3px 7px;
+        min-height: 20px;
+        font-size: 12px;
+        selection-background-color: {c["accent"]};
+        selection-color: #ffffff;
+    }}
+
+    QDialog#customPrintDialog QLineEdit:focus,
+    QDialog#customPrintDialog QAbstractSpinBox:focus,
+    QDialog#customPrintDialog QComboBox:focus {{
+        border-color: {c["accent"]};
+    }}
+
+    QDialog#customPrintDialog QLineEdit:disabled,
+    QDialog#customPrintDialog QAbstractSpinBox:disabled,
+    QDialog#customPrintDialog QComboBox:disabled {{
+        color: {c["text_muted"]};
+    }}
+
+    QDialog#customPrintDialog QComboBox {{
+        padding-right: 26px;
+    }}
+
+    QDialog#customPrintDialog QComboBox::drop-down {{
+        subcontrol-origin: padding;
+        subcontrol-position: center right;
+        width: 22px;
+        border: none;
+        background: transparent;
+    }}
+
+    QDialog#customPrintDialog QComboBox::down-arrow {{
+        image: url("{a["chevron_down"]}");
+        width: 12px;
+        height: 12px;
+    }}
+
+    QDialog#customPrintDialog QComboBox QAbstractItemView {{
+        background-color: {c["surface"]};
+        color: {c["text"]};
+        border: 1px solid {c["border"]};
+        border-radius: 8px;
+        padding: 4px;
+        selection-background-color: {c["accent_soft"]};
+        selection-color: {c["text"]};
+        outline: none;
+    }}
+
+    QDialog#customPrintDialog QAbstractSpinBox::up-button,
+    QDialog#customPrintDialog QAbstractSpinBox::down-button {{
+        border: none;
+        background: transparent;
+        width: 18px;
+    }}
+
+    QDialog#customPrintDialog QAbstractSpinBox::up-arrow {{
+        image: url("{a["chevron_up"]}");
+        width: 10px;
+        height: 10px;
+    }}
+
+    QDialog#customPrintDialog QAbstractSpinBox::down-arrow {{
+        image: url("{a["chevron_down"]}");
+        width: 10px;
+        height: 10px;
+    }}
+
+    QDialog#customPrintDialog QCheckBox,
+    QDialog#customPrintDialog QRadioButton {{
+        spacing: 7px;
+        color: {c["text"]};
+        font-size: 12px;
+        padding: 1px 0;
+    }}
+
+    QDialog#customPrintDialog QCheckBox:disabled,
+    QDialog#customPrintDialog QRadioButton:disabled {{
+        color: {c["text_muted"]};
+    }}
+
+    QDialog#customPrintDialog QCheckBox::indicator {{
+        width: 16px;
+        height: 16px;
+        border-radius: 4px;
+        border: 1.5px solid {c["border"]};
+        background-color: {c["surface_alt"]};
+    }}
+
+    QDialog#customPrintDialog QCheckBox::indicator:hover {{
+        border-color: {c["accent"]};
+    }}
+
+    QDialog#customPrintDialog QCheckBox::indicator:checked {{
+        background-color: {c["accent"]};
+        border-color: {c["accent"]};
+        image: url("{a["check_white"]}");
+    }}
+
+    QDialog#customPrintDialog QRadioButton::indicator {{
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        border: 1.5px solid {c["border"]};
+        background-color: {c["surface_alt"]};
+    }}
+
+    QDialog#customPrintDialog QRadioButton::indicator:hover {{
+        border-color: {c["accent"]};
+    }}
+
+    QDialog#customPrintDialog QRadioButton::indicator:checked {{
+        background-color: {c["accent"]};
+        border-color: {c["accent"]};
+        image: url("{a["radio_dot"]}");
+    }}
+
+    QDialog#customPrintDialog QFrame#printPreviewPanel {{
+        background-color: {c["canvas_bg"]};
+        border: 1px solid {c["border"]};
+        border-radius: 10px;
+    }}
+
+    QDialog#customPrintDialog QFrame#printPreviewHeader,
+    QDialog#customPrintDialog QFrame#printPreviewFooter {{
+        background-color: {c["surface"]};
+        border: none;
+    }}
+
+    QDialog#customPrintDialog QFrame#printPreviewHeader {{
+        border-bottom: 1px solid {c["border"]};
+        border-top-left-radius: 10px;
+        border-top-right-radius: 10px;
+    }}
+
+    QDialog#customPrintDialog QFrame#printPreviewFooter {{
+        border-top: 1px solid {c["border"]};
+        border-bottom-left-radius: 10px;
+        border-bottom-right-radius: 10px;
+    }}
+
+    QDialog#customPrintDialog QToolButton {{
+        background-color: transparent;
+        color: {c["text"]};
+        border: 1px solid transparent;
+        border-radius: 6px;
+        padding: 3px 6px;
+    }}
+
+    QDialog#customPrintDialog QToolButton:hover {{
+        background-color: {c["surface_hover"]};
+    }}
+
+    QDialog#customPrintDialog QSlider#printPageSlider::groove:horizontal {{
+        height: 4px;
+        background: {c["surface_alt"]};
+        border-radius: 2px;
+    }}
+
+    QDialog#customPrintDialog QSlider#printPageSlider::sub-page:horizontal {{
+        background: {c["accent"]};
+        border-radius: 2px;
+    }}
+
+    QDialog#customPrintDialog QSlider#printPageSlider::handle:horizontal {{
+        background: {c["accent"]};
+        border: 2px solid {c["surface"]};
+        width: 14px;
+        height: 14px;
+        margin: -6px 0;
+        border-radius: 8px;
+    }}
+
+    QDialog#customPrintDialog QSlider#printPageSlider::handle:horizontal:hover {{
+        background: {c["accent_hover"]};
     }}
     """

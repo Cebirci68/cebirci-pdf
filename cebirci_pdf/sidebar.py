@@ -178,15 +178,6 @@ class PdfSidebar(QWidget):
         self.tabs.tabBar().setObjectName("sidebarTabBar")
         self.tabs.tabBar().setExpanding(True)
 
-        self.toggle_btn = QToolButton()
-        self.toggle_btn.setObjectName("sidebarToggleBtn")
-        self.toggle_btn.setAutoRaise(True)
-        self.toggle_btn.setFixedSize(28, 28)
-        self.toggle_btn.setIconSize(QSize(16, 16))
-        self.toggle_btn.setToolTip("Kenar Çubuğunu Gizle (F9)")
-        self.toggle_btn.clicked.connect(self.toggle_requested.emit)
-        self.tabs.setCornerWidget(self.toggle_btn, Qt.Corner.TopRightCorner)
-
         lay.addWidget(self.tabs)
 
         # 1. Sayfalar sekmesi
@@ -243,7 +234,6 @@ class PdfSidebar(QWidget):
         )
         self.add_bm_btn.setIcon(get_icon("plus", c["icon"], 16))
         self.del_bm_btn.setIcon(get_icon("trash", c["icon"], 16))
-        self.toggle_btn.setIcon(get_icon("close", c["danger"], 16))
         self.thumb_list.viewport().update()
 
     def bind_engine(self, engine: PdfEngine | None, bookmarks: list[dict[str, Any]] | None = None) -> None:

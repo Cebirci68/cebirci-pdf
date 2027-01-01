@@ -7,7 +7,7 @@ from collections import OrderedDict
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
-from PyQt6.QtCore import QMarginsF, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEventLoop, QMarginsF, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
     QImage,
@@ -25,18 +25,18 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QFileDialog,
-    QFormLayout,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
+    QProgressBar,
     QProgressDialog,
     QPushButton,
     QRadioButton,
-    QScrollArea,
     QSizePolicy,
+    QSlider,
     QSpinBox,
     QStackedWidget,
     QToolButton,
@@ -45,7 +45,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .icons import get_icon
-from .theme import colors
+from .theme import get_print_dialog_stylesheet, print_dialog_colors
 
 if TYPE_CHECKING:
     from .pdf_engine import PdfEngine
@@ -98,6 +98,8 @@ class PrintSettings:
     duplex: str = "none"  # none | long | short
     dpi: int = 300
     include_annots: bool = True
+    page_delay_enabled: bool = False
+    page_delay_seconds: int = 5
 
     def to_persisted_dict(self) -> dict[str, Any]:
         """Oturumlar arasında saklanacak genel yazdırma tercihlerini döner."""
@@ -129,6 +131,8 @@ class PrintSettings:
         obj.custom_scale = max(10, min(400, int(obj.custom_scale)))
         obj.nup_cols = max(1, min(8, int(obj.nup_cols)))
         obj.nup_rows = max(1, min(8, int(obj.nup_rows)))
+        obj.page_delay_enabled = bool(obj.page_delay_enabled)
+        obj.page_delay_seconds = max(2, min(60, int(obj.page_delay_seconds)))
         return obj
 
 
@@ -549,7 +553,7 @@ class PrintPreviewCanvas(QWidget):
         self._text_color = QColor("#8b94a5")
         self._image_cache: OrderedDict[tuple[int, int, bool, bool, int], QImage] = OrderedDict()
         self.last_effective_scale: float = 1.0
-        self.setMinimumSize(360, 420)
+        self.setMinimumSize(300, 340)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def apply_theme(self, c: dict[str, str]) -> None:
@@ -661,15 +665,182 @@ def _configure_printer_layout(printer: QPrinter, paper_key: str, landscape: bool
     printer.setFullPage(True)
 
 
+class DelayedPrintProgressDialog(QDialog):
+    """Aralıklı (gecikmeli) yazdırmada sayfalar arası geri sayım, duraklatma ve iptal penceresi."""
+
+    def __init__(self, total_sheets: int, delay_seconds: int, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Aralıklı Yazdırılıyor")
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+        self.setFixedWidth(430)
+        self.total_sheets = max(1, total_sheets)
+        self.delay_seconds = max(1, delay_seconds)
+        self.canceled = False
+        self.paused = False
+        self._skip_requested = False
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+
+        self.title_lbl = QLabel(f"Yazdırma hazırlanıyor (0 / {self.total_sheets})...")
+        self.title_lbl.setStyleSheet("font-size: 14px; font-weight: 700;")
+        lay.addWidget(self.title_lbl)
+
+        self.detail_lbl = QLabel("")
+        self.detail_lbl.setWordWrap(True)
+        lay.addWidget(self.detail_lbl)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, self.total_sheets)
+        self.progress.setValue(0)
+        lay.addWidget(self.progress)
+
+        self.countdown_lbl = QLabel("")
+        self.countdown_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.countdown_lbl.setStyleSheet("font-size: 15px; font-weight: 700; padding: 4px 0;")
+        lay.addWidget(self.countdown_lbl)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+
+        self.pause_btn = QPushButton("Duraklat")
+        self.pause_btn.clicked.connect(self._toggle_pause)
+        btn_row.addWidget(self.pause_btn)
+
+        self.now_btn = QPushButton("Şimdi Gönder")
+        self.now_btn.setEnabled(False)
+        self.now_btn.clicked.connect(self._request_skip)
+        btn_row.addWidget(self.now_btn)
+
+        btn_row.addStretch()
+
+        self.cancel_btn = QPushButton("İptal")
+        self.cancel_btn.clicked.connect(self._request_cancel)
+        btn_row.addWidget(self.cancel_btn)
+
+        lay.addLayout(btn_row)
+
+    def _toggle_pause(self) -> None:
+        self.paused = not self.paused
+        self.pause_btn.setText("Devam Et" if self.paused else "Duraklat")
+        if self.paused:
+            self.countdown_lbl.setText("Duraklatıldı — hazır olduğunuzda Devam Et veya Şimdi Gönder'e basın.")
+
+    def _request_skip(self) -> None:
+        self._skip_requested = True
+        self.paused = False
+        self.pause_btn.setText("Duraklat")
+
+    def _request_cancel(self) -> None:
+        self.canceled = True
+
+    def closeEvent(self, event: Any) -> None:
+        self.canceled = True
+        super().closeEvent(event)
+
+    def set_sending(self, idx: int, sheet_label: str) -> None:
+        self.title_lbl.setText(f"Yazıcıya gönderiliyor ({idx + 1} / {self.total_sheets})")
+        self.detail_lbl.setText(f"İşlenen: {sheet_label}")
+        self.progress.setValue(idx)
+        self.countdown_lbl.setText("Sayfa yazıcıya aktarılıyor...")
+        self.now_btn.setEnabled(False)
+        QApplication.processEvents()
+
+    def wait_between_sheets(self, completed_idx: int, next_label: str, wait_ms: int) -> bool:
+        """Sonraki sayfaya geçmeden önce geri sayım yapar. İptal edilirse False döner."""
+        self.progress.setValue(completed_idx + 1)
+        self.title_lbl.setText(f"Bekleniyor ({completed_idx + 1} / {self.total_sheets} gönderildi)")
+        self.detail_lbl.setText(
+            f"Sonraki: {next_label} — kağıdı çevirmek veya kontrol etmek için bekleyebilirsiniz."
+        )
+        self._skip_requested = False
+        self.now_btn.setEnabled(True)
+
+        remaining_ms = max(0, int(wait_ms))
+        step_ms = 100
+        loop = QEventLoop(self)
+        timer = QTimer(self)
+        timer.setInterval(step_ms)
+
+        def _tick() -> None:
+            nonlocal remaining_ms
+            if self.canceled or self._skip_requested:
+                timer.stop()
+                loop.quit()
+                return
+            if not self.paused:
+                remaining_ms = max(0, remaining_ms - step_ms)
+                sec_left = max(1, (remaining_ms + 999) // 1000) if remaining_ms > 0 else 0
+                if remaining_ms <= 0:
+                    timer.stop()
+                    loop.quit()
+                    return
+                self.countdown_lbl.setText(f"Sonraki sayfa {sec_left} sn içinde gönderilecek...")
+
+        timer.timeout.connect(_tick)
+        sec_init = max(1, (remaining_ms + 999) // 1000) if remaining_ms > 0 else 0
+        self.countdown_lbl.setText(f"Sonraki sayfa {sec_init} sn içinde gönderilecek...")
+        if remaining_ms > 0:
+            timer.start()
+            loop.exec()
+            timer.stop()
+
+        self.now_btn.setEnabled(False)
+        return not self.canceled
+
+
+def _create_configured_printer(
+    engine: PdfEngine,
+    settings: PrintSettings,
+    is_pdf_export: bool,
+    target_pdf: str | None,
+    copies: int,
+    doc_suffix: str = "",
+) -> QPrinter:
+    if is_pdf_export:
+        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+        printer.setOutputFileName(str(target_pdf))
+    else:
+        info = QPrinterInfo.printerInfo(settings.printer_name)
+        if not info.isNull():
+            printer = QPrinter(info, QPrinter.PrinterMode.HighResolution)
+        else:
+            printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+            if settings.printer_name:
+                printer.setPrinterName(settings.printer_name)
+
+    base_name = os.path.basename(engine.path)
+    printer.setDocName(f"{base_name}{doc_suffix}")
+    printer.setResolution(settings.dpi)
+    printer.setCopyCount(max(1, copies))
+    printer.setCollateCopies(settings.collate)
+    printer.setColorMode(
+        QPrinter.ColorMode.GrayScale if settings.grayscale else QPrinter.ColorMode.Color
+    )
+
+    if not is_pdf_export:
+        if settings.duplex == "long":
+            printer.setDuplex(QPrinter.DuplexMode.DuplexLongSide)
+        elif settings.duplex == "short":
+            printer.setDuplex(QPrinter.DuplexMode.DuplexShortSide)
+        else:
+            printer.setDuplex(QPrinter.DuplexMode.DuplexNone)
+    return printer
+
+
 def execute_print_job(
     engine: PdfEngine,
     settings: PrintSettings,
     sheets: list[SheetPlan],
     parent: QWidget | None = None,
     output_pdf_path: str | None = None,
+    delay_override_ms: int | None = None,
 ) -> tuple[bool, str]:
     """
     Planlanan yaprakları fiziksel yazıcıya (Linux CUPS / Windows Spooler) veya PDF dosyasına basar.
+    Aralıklı yazdırma etkinse her yaprağı ayrı iş olarak gönderip arada bekler.
     Dönüş: (başarılı_mı, kullanıcı_mesajı)
     """
     if not sheets:
@@ -693,35 +864,99 @@ def execute_print_job(
             chosen += ".pdf"
         target_pdf = chosen
 
-    if is_pdf_export:
-        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-        printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
-        printer.setOutputFileName(str(target_pdf))
-    else:
-        info = QPrinterInfo.printerInfo(settings.printer_name)
-        if not info.isNull():
-            printer = QPrinter(info, QPrinter.PrinterMode.HighResolution)
-        else:
-            printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-            if settings.printer_name:
-                printer.setPrinterName(settings.printer_name)
-
-    printer.setDocName(os.path.basename(engine.path))
-    printer.setResolution(settings.dpi)
     copies = max(1, settings.copies)
-    printer.setCopyCount(copies)
-    printer.setCollateCopies(settings.collate)
-    printer.setColorMode(
-        QPrinter.ColorMode.GrayScale if settings.grayscale else QPrinter.ColorMode.Color
-    )
 
-    if not is_pdf_export:
-        if settings.duplex == "long":
-            printer.setDuplex(QPrinter.DuplexMode.DuplexLongSide)
-        elif settings.duplex == "short":
-            printer.setDuplex(QPrinter.DuplexMode.DuplexShortSide)
+    # Aralıklı (gecikmeli) yazdırma: her yaprağı ayrı yazdırma işi olarak gönder ve arada bekle
+    if (not is_pdf_export) and settings.page_delay_enabled:
+        if copies > 1:
+            if settings.collate:
+                delayed_sheets = [s for _ in range(copies) for s in sheets]
+            else:
+                delayed_sheets = [s for s in sheets for _ in range(copies)]
         else:
-            printer.setDuplex(QPrinter.DuplexMode.DuplexNone)
+            delayed_sheets = list(sheets)
+
+        if len(delayed_sheets) > 1:
+            delay_sec = max(2, min(60, int(settings.page_delay_seconds)))
+            wait_ms = (
+                int(delay_override_ms)
+                if delay_override_ms is not None
+                else (50 if os.environ.get("QT_QPA_PLATFORM") == "offscreen" else delay_sec * 1000)
+            )
+            dlg: DelayedPrintProgressDialog | None = None
+            if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+                dlg = DelayedPrintProgressDialog(len(delayed_sheets), delay_sec, parent=parent)
+                dlg.show()
+
+            sent_count = 0
+            try:
+                for idx, sheet in enumerate(delayed_sheets):
+                    if dlg is not None:
+                        if dlg.canceled:
+                            return False, f"Yazdırma iptal edildi ({sent_count} / {len(delayed_sheets)} yaprak gönderildi)."
+                        dlg.set_sending(idx, sheet.label)
+
+                    printer = _create_configured_printer(
+                        engine,
+                        settings,
+                        is_pdf_export=False,
+                        target_pdf=None,
+                        copies=1,
+                        doc_suffix=f" [{idx + 1}/{len(delayed_sheets)}]",
+                    )
+                    _configure_printer_layout(printer, settings.paper_key, sheet.landscape)
+
+                    painter = QPainter()
+                    if not painter.begin(printer):
+                        return False, f"Yazıcı başlatılamadı (yaprak {idx + 1}). Yazıcı bağlantısını kontrol edin."
+                    try:
+                        vp = painter.viewport()
+                        paper_rect = QRectF(0.0, 0.0, float(vp.width()), float(vp.height()))
+                        draw_sheet_to_painter(
+                            painter=painter,
+                            sheet=sheet,
+                            paper_rect=paper_rect,
+                            engine=engine,
+                            render_dpi=float(settings.dpi),
+                            grayscale=settings.grayscale,
+                            include_annots=settings.include_annots,
+                            image_cache=None,
+                            show_margin_guide=False,
+                        )
+                    finally:
+                        if painter.isActive():
+                            painter.end()
+
+                    sent_count += 1
+
+                    if idx < len(delayed_sheets) - 1:
+                        next_label = delayed_sheets[idx + 1].label
+                        if dlg is not None:
+                            if not dlg.wait_between_sheets(idx, next_label, wait_ms):
+                                return False, f"Yazdırma iptal edildi ({sent_count} / {len(delayed_sheets)} yaprak gönderildi)."
+                        elif wait_ms > 0:
+                            loop = QEventLoop()
+                            QTimer.singleShot(wait_ms, loop.quit)
+                            loop.exec()
+
+                if dlg is not None:
+                    dlg.progress.setValue(len(delayed_sheets))
+                return True, (
+                    f"{sent_count} yaprak {delay_sec} sn arayla yazıcıya gönderildi ({settings.printer_name})."
+                )
+            except Exception as exc:
+                return False, f"Aralıklı yazdırma sırasında hata oluştu:\n{exc}"
+            finally:
+                if dlg is not None:
+                    dlg.close()
+
+    printer = _create_configured_printer(
+        engine,
+        settings,
+        is_pdf_export=is_pdf_export,
+        target_pdf=target_pdf,
+        copies=copies,
+    )
 
     # Sürücü çoklu kopyayı donanımsal desteklemiyorsa yazılımsal olarak çoğalt
     render_sheets: list[SheetPlan] = list(sheets)
@@ -802,7 +1037,7 @@ def execute_print_job(
 
 
 class CustomPrintDialog(QDialog):
-    """Adobe Reader benzeri, canlı önizlemeli, Linux + Windows uyumlu yazdırma penceresi."""
+    """Adobe Reader'dan esinlenen, kaydırmasız, kompakt ve canlı önizlemeli yazdırma penceresi."""
 
     def __init__(
         self,
@@ -816,11 +1051,15 @@ class CustomPrintDialog(QDialog):
         self.engine = engine
         self.current_page = max(0, min(current_page, max(0, engine.page_count - 1)))
         self.state_mgr = state_mgr
-        self._colors = colors(theme_name)
+        self._theme_name = theme_name
+        self._colors = print_dialog_colors(theme_name)
 
+        self.setObjectName("customPrintDialog")
+        self.setStyleSheet(get_print_dialog_stylesheet(theme_name))
         self.setWindowTitle(f"Yazdır — {os.path.basename(engine.path)}")
-        self.resize(1040, 720)
-        self.setMinimumSize(860, 580)
+        self._compact_height = 575
+        self.resize(920, self._compact_height)
+        self.setMinimumSize(800, 520)
 
         self._sheets: list[SheetPlan] = []
         self._selected_pages: list[int] = []
@@ -839,72 +1078,80 @@ class CustomPrintDialog(QDialog):
         self._populate_printers()
         self._restore_saved_settings()
         self._building = False
+        self._update_toggle_summaries()
         self._rebuild_plan_and_preview()
 
     # ------------------------------------------------------------------
-    # Arayüz Kurulumu
+    # Arayüz Kurulumu (Kaydırmasız, Kompakt, Katmanlı)
     # ------------------------------------------------------------------
-    def _make_card(self, title: str) -> tuple[QFrame, QVBoxLayout]:
+    def _make_card(self, title: str | None = None) -> tuple[QFrame, QVBoxLayout]:
         card = QFrame()
         card.setObjectName("printCard")
+        card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(8)
-        lbl = QLabel(title)
-        lbl.setObjectName("printSectionTitle")
-        lay.addWidget(lbl)
+        lay.setContentsMargins(10, 6, 10, 6)
+        lay.setSpacing(5)
+        if title:
+            lbl = QLabel(title)
+            lbl.setObjectName("printSectionTitle")
+            lay.addWidget(lbl)
         return card, lay
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 12, 14, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(10, 8, 10, 8)
+        root.setSpacing(8)
 
         body = QHBoxLayout()
-        body.setSpacing(14)
+        body.setSpacing(10)
         root.addLayout(body, 1)
 
-        # ---- SOL PANEL: Ayarlar ----
-        scroll = QScrollArea()
-        scroll.setObjectName("printSettingsScroll")
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setFixedWidth(415)
+        # ---- SOL PANEL: Kaydırmasız Kompakt Ayarlar ----
+        left_panel = QWidget()
+        left_panel.setFixedWidth(430)
+        left_lay = QVBoxLayout(left_panel)
+        left_lay.setContentsMargins(0, 0, 0, 0)
+        left_lay.setSpacing(6)
 
-        left_host = QWidget()
-        left_lay = QVBoxLayout(left_host)
-        left_lay.setContentsMargins(0, 0, 6, 0)
-        left_lay.setSpacing(10)
-
-        # 1. Yazıcı Kartı
+        # 1. Yazıcı ve Temel Seçenekler Kartı
         c_pr, l_pr = self._make_card("Yazıcı")
+        pr_row = QHBoxLayout()
+        pr_row.setSpacing(6)
         self.printer_combo = QComboBox()
+        self.printer_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.printer_combo.currentIndexChanged.connect(self._on_printer_changed)
-        l_pr.addWidget(self.printer_combo)
+        pr_row.addWidget(self.printer_combo, 1)
+
+        self.props_btn = QPushButton("Özellikler")
+        self.props_btn.setObjectName("printCompactBtn")
+        self.props_btn.setToolTip("Yazıcı sürücüsüne özel gelişmiş ayarları aç")
+        self.props_btn.clicked.connect(self._open_system_print_dialog)
+        pr_row.addWidget(self.props_btn)
+        l_pr.addLayout(pr_row)
 
         self.printer_info_lbl = QLabel("")
-        self.printer_info_lbl.setObjectName("mutedLabel")
-        self.printer_info_lbl.setWordWrap(True)
+        self.printer_info_lbl.setObjectName("printHintLabel")
+        self.printer_info_lbl.hide()
         l_pr.addWidget(self.printer_info_lbl)
 
         copies_row = QHBoxLayout()
-        copies_row.setSpacing(8)
+        copies_row.setSpacing(10)
         copies_row.addWidget(QLabel("Kopya:"))
         self.copies_spin = QSpinBox()
         self.copies_spin.setRange(1, 999)
         self.copies_spin.setValue(1)
-        self.copies_spin.setFixedWidth(74)
+        self.copies_spin.setFixedWidth(64)
         self.copies_spin.valueChanged.connect(self._on_copies_changed)
         copies_row.addWidget(self.copies_spin)
+
+        self.gray_cb = QCheckBox("Siyah-Beyaz")
+        self.gray_cb.toggled.connect(self._schedule_refresh)
+        copies_row.addWidget(self.gray_cb)
 
         self.collate_cb = QCheckBox("Harmanla")
         self.collate_cb.setChecked(True)
         self.collate_cb.setToolTip("Çok kopyalı baskıda sayfaları 1-2-3, 1-2-3 sırasıyla bas")
         copies_row.addWidget(self.collate_cb)
-
-        self.gray_cb = QCheckBox("Siyah-Beyaz")
-        self.gray_cb.toggled.connect(self._schedule_refresh)
-        copies_row.addWidget(self.gray_cb)
         copies_row.addStretch()
         l_pr.addLayout(copies_row)
         left_lay.addWidget(c_pr)
@@ -913,8 +1160,8 @@ class CustomPrintDialog(QDialog):
         c_pg, l_pg = self._make_card(f"Yazdırılacak Sayfalar (Toplam {self.engine.page_count})")
         self.range_group = QButtonGroup(self)
 
-        rb_row = QHBoxLayout()
-        rb_row.setSpacing(12)
+        pg_row = QHBoxLayout()
+        pg_row.setSpacing(10)
         self.rb_all = QRadioButton("Tümü")
         self.rb_all.setChecked(True)
         self.rb_current = QRadioButton(f"Geçerli ({self.current_page + 1})")
@@ -922,44 +1169,52 @@ class CustomPrintDialog(QDialog):
         for rb in (self.rb_all, self.rb_current, self.rb_custom):
             self.range_group.addButton(rb)
             rb.toggled.connect(self._on_range_mode_changed)
-        rb_row.addWidget(self.rb_all)
-        rb_row.addWidget(self.rb_current)
-        rb_row.addStretch()
-        l_pg.addLayout(rb_row)
+        pg_row.addWidget(self.rb_all)
+        pg_row.addWidget(self.rb_current)
+        pg_row.addWidget(self.rb_custom)
 
-        custom_row = QHBoxLayout()
-        custom_row.setSpacing(6)
-        custom_row.addWidget(self.rb_custom)
         self.range_edit = QLineEdit()
-        self.range_edit.setPlaceholderText(f"Örn: 1-3, 5, {self.engine.page_count}")
+        self.range_edit.setPlaceholderText(f"1-{self.engine.page_count}")
         self.range_edit.setEnabled(False)
+        self.range_edit.setMinimumWidth(88)
         self.range_edit.textChanged.connect(self._schedule_refresh)
-        custom_row.addWidget(self.range_edit, 1)
-        l_pg.addLayout(custom_row)
+        pg_row.addWidget(self.range_edit, 1)
+        l_pg.addLayout(pg_row)
 
         self.range_err_lbl = QLabel("")
         self.range_err_lbl.setObjectName("printErrorLabel")
         self.range_err_lbl.hide()
         l_pg.addWidget(self.range_err_lbl)
 
-        sub_row = QHBoxLayout()
-        sub_row.setSpacing(8)
-        sub_row.addWidget(QLabel("Alt küme:"))
+        # Açılır-kapanır alt küme ve ters sıra bölümü
+        self.btn_page_more = QPushButton("▸ Alt küme ve sıralama (Tek/Çift, Ters sıra)")
+        self.btn_page_more.setObjectName("printSubToggleBtn")
+        self.btn_page_more.setCheckable(True)
+        self.btn_page_more.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_page_more.toggled.connect(self._on_page_more_toggled)
+        l_pg.addWidget(self.btn_page_more)
+
+        self.page_more_box = QWidget()
+        pm_lay = QHBoxLayout(self.page_more_box)
+        pm_lay.setContentsMargins(2, 2, 0, 0)
+        pm_lay.setSpacing(10)
         self.subset_combo = QComboBox()
         self.subset_combo.addItem("Tüm sayfalar", "all")
-        self.subset_combo.addItem("Yalnızca tek sayfalar (1, 3, 5...)", "odd")
-        self.subset_combo.addItem("Yalnızca çift sayfalar (2, 4, 6...)", "even")
-        self.subset_combo.currentIndexChanged.connect(self._schedule_refresh)
-        sub_row.addWidget(self.subset_combo, 1)
-        l_pg.addLayout(sub_row)
+        self.subset_combo.addItem("Tek sayfalar (1, 3, 5...)", "odd")
+        self.subset_combo.addItem("Çift sayfalar (2, 4, 6...)", "even")
+        self.subset_combo.currentIndexChanged.connect(self._on_subset_or_reverse_changed)
+        pm_lay.addWidget(self.subset_combo, 1)
 
-        self.reverse_cb = QCheckBox("Ters sırada yazdır (sondan başa)")
-        self.reverse_cb.toggled.connect(self._schedule_refresh)
-        l_pg.addWidget(self.reverse_cb)
+        self.reverse_cb = QCheckBox("Ters sırada")
+        self.reverse_cb.setToolTip("Sayfaları sondan başa doğru yazdır")
+        self.reverse_cb.toggled.connect(self._on_subset_or_reverse_changed)
+        pm_lay.addWidget(self.reverse_cb)
+        self.page_more_box.hide()
+        l_pg.addWidget(self.page_more_box)
         left_lay.addWidget(c_pg)
 
         # 3. Sayfa Boyutlandırma ve Yerleşim Kartı (Boyut / Çoklu / Kitapçık)
-        c_sz, l_sz = self._make_card("Sayfa Boyutlandırma ve Yerleşim")
+        c_sz, l_sz = self._make_card("Sayfa Boyutu ve Yerleşim")
         mode_row = QHBoxLayout()
         mode_row.setSpacing(6)
         self.layout_mode_group = QButtonGroup(self)
@@ -986,47 +1241,56 @@ class CustomPrintDialog(QDialog):
         l_sz.addLayout(mode_row)
 
         self.layout_stack = QStackedWidget()
+        self.layout_stack.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
-        # -- Sekme 0: Boyut (Size) --
+        # -- Sekme 0: Boyut (Kompakt 2x2 Grid) --
         w_size = QWidget()
-        ws_lay = QVBoxLayout(w_size)
-        ws_lay.setContentsMargins(0, 4, 0, 0)
-        ws_lay.setSpacing(6)
+        ws_grid = QGridLayout(w_size)
+        ws_grid.setContentsMargins(0, 3, 0, 0)
+        ws_grid.setHorizontalSpacing(10)
+        ws_grid.setVerticalSpacing(5)
         self.size_group = QButtonGroup(self)
-        self.rb_fit = QRadioButton("Sığdır (yazdırılabilir alana orantılı)")
+        self.rb_fit = QRadioButton("Sığdır")
+        self.rb_fit.setToolTip("Sayfayı yazdırılabilir alana orantılı sığdır")
         self.rb_fit.setChecked(True)
         self.rb_actual = QRadioButton("Gerçek boyut (%100)")
-        self.rb_shrink = QRadioButton("Yalnızca büyük sayfaları küçült")
-        self.rb_scale = QRadioButton("Özel ölçek:")
+        self.rb_shrink = QRadioButton("Büyük sayfaları küçült")
+        self.rb_scale = QRadioButton("Özel:")
         for rb in (self.rb_fit, self.rb_actual, self.rb_shrink, self.rb_scale):
             self.size_group.addButton(rb)
             rb.toggled.connect(self._on_size_mode_changed)
 
-        ws_lay.addWidget(self.rb_fit)
-        ws_lay.addWidget(self.rb_actual)
-        ws_lay.addWidget(self.rb_shrink)
+        ws_grid.addWidget(self.rb_fit, 0, 0)
+        ws_grid.addWidget(self.rb_actual, 0, 1)
+        ws_grid.addWidget(self.rb_shrink, 1, 0)
 
         sc_row = QHBoxLayout()
+        sc_row.setContentsMargins(0, 0, 0, 0)
+        sc_row.setSpacing(6)
         sc_row.addWidget(self.rb_scale)
         self.scale_spin = QSpinBox()
         self.scale_spin.setRange(10, 400)
         self.scale_spin.setValue(100)
         self.scale_spin.setSuffix(" %")
         self.scale_spin.setEnabled(False)
-        self.scale_spin.setFixedWidth(90)
+        self.scale_spin.setFixedWidth(82)
         self.scale_spin.valueChanged.connect(self._schedule_refresh)
         sc_row.addWidget(self.scale_spin)
         sc_row.addStretch()
-        ws_lay.addLayout(sc_row)
+        ws_grid.addLayout(sc_row, 1, 1)
         self.layout_stack.addWidget(w_size)
 
-        # -- Sekme 1: Çoklu (Multiple / N-up) --
+        # -- Sekme 1: Çoklu (Kompakt 2 satırlı Grid) --
         w_multi = QWidget()
-        self._nup_form = QFormLayout(w_multi)
-        wm_lay = self._nup_form
-        wm_lay.setContentsMargins(0, 4, 0, 0)
-        wm_lay.setSpacing(6)
+        wm_grid = QGridLayout(w_multi)
+        wm_grid.setContentsMargins(0, 3, 0, 0)
+        wm_grid.setHorizontalSpacing(8)
+        wm_grid.setVerticalSpacing(6)
 
+        wm_grid.addWidget(QLabel("Yaprak başına:"), 0, 0)
+        nup_top = QHBoxLayout()
+        nup_top.setContentsMargins(0, 0, 0, 0)
+        nup_top.setSpacing(6)
         self.nup_combo = QComboBox()
         for label, key in (
             ("2 sayfa", "2"),
@@ -1034,76 +1298,94 @@ class CustomPrintDialog(QDialog):
             ("6 sayfa", "6"),
             ("9 sayfa", "9"),
             ("16 sayfa", "16"),
-            ("Özel (Sütun × Satır)", "custom"),
+            ("Özel", "custom"),
         ):
             self.nup_combo.addItem(label, key)
         self.nup_combo.setCurrentIndex(1)
         self.nup_combo.currentIndexChanged.connect(self._on_nup_preset_changed)
-        wm_lay.addRow("Yaprak başına:", self.nup_combo)
+        nup_top.addWidget(self.nup_combo, 1)
 
         self.nup_custom_box = QWidget()
         nc_lay = QHBoxLayout(self.nup_custom_box)
         nc_lay.setContentsMargins(0, 0, 0, 0)
-        nc_lay.setSpacing(6)
+        nc_lay.setSpacing(4)
         self.nup_cols_spin = QSpinBox()
         self.nup_cols_spin.setRange(1, 8)
         self.nup_cols_spin.setValue(2)
+        self.nup_cols_spin.setFixedWidth(52)
         self.nup_cols_spin.valueChanged.connect(self._schedule_refresh)
         self.nup_rows_spin = QSpinBox()
         self.nup_rows_spin.setRange(1, 8)
         self.nup_rows_spin.setValue(2)
+        self.nup_rows_spin.setFixedWidth(52)
         self.nup_rows_spin.valueChanged.connect(self._schedule_refresh)
         nc_lay.addWidget(self.nup_cols_spin)
         nc_lay.addWidget(QLabel("×"))
         nc_lay.addWidget(self.nup_rows_spin)
-        nc_lay.addStretch()
-        wm_lay.addRow("Düzen:", self.nup_custom_box)
-        wm_lay.setRowVisible(self.nup_custom_box, False)
+        self.nup_custom_box.hide()
+        nup_top.addWidget(self.nup_custom_box)
+        wm_grid.addLayout(nup_top, 0, 1)
 
+        wm_grid.addWidget(QLabel("Sayfa sırası:"), 1, 0)
+        nup_bot = QHBoxLayout()
+        nup_bot.setContentsMargins(0, 0, 0, 0)
+        nup_bot.setSpacing(8)
         self.nup_order_combo = QComboBox()
         self.nup_order_combo.addItem("Yatay (Soldan Sağa)", "h")
-        self.nup_order_combo.addItem("Yatay Ters (Sağdan Sola)", "hr")
+        self.nup_order_combo.addItem("Yatay Ters", "hr")
         self.nup_order_combo.addItem("Dikey (Yukarıdan Aşağı)", "v")
         self.nup_order_combo.addItem("Dikey Ters", "vr")
         self.nup_order_combo.currentIndexChanged.connect(self._schedule_refresh)
-        wm_lay.addRow("Sayfa sırası:", self.nup_order_combo)
+        nup_bot.addWidget(self.nup_order_combo, 1)
 
-        self.nup_border_cb = QCheckBox("Sayfa kenarlığı çiz")
+        self.nup_border_cb = QCheckBox("Kenarlık")
+        self.nup_border_cb.setToolTip("Her sayfa çevresine ince kenarlık çiz")
         self.nup_border_cb.toggled.connect(self._schedule_refresh)
-        wm_lay.addRow("", self.nup_border_cb)
+        nup_bot.addWidget(self.nup_border_cb)
+        wm_grid.addLayout(nup_bot, 1, 1)
+        wm_grid.setColumnStretch(1, 1)
         self.layout_stack.addWidget(w_multi)
 
-        # -- Sekme 2: Kitapçık (Booklet) --
+        # -- Sekme 2: Kitapçık (Kompakt 2 satırlı Grid) --
         w_book = QWidget()
-        wb_lay = QFormLayout(w_book)
-        wb_lay.setContentsMargins(0, 4, 0, 0)
-        wb_lay.setSpacing(6)
+        wb_grid = QGridLayout(w_book)
+        wb_grid.setContentsMargins(0, 3, 0, 0)
+        wb_grid.setHorizontalSpacing(8)
+        wb_grid.setVerticalSpacing(6)
 
+        wb_grid.addWidget(QLabel("Alt küme:"), 0, 0)
         self.book_subset_combo = QComboBox()
         self.book_subset_combo.addItem("İki yüz (Arkalı önlü)", "both")
         self.book_subset_combo.addItem("Yalnızca ön yüzler", "front")
         self.book_subset_combo.addItem("Yalnızca arka yüzler", "back")
         self.book_subset_combo.currentIndexChanged.connect(self._schedule_refresh)
-        wb_lay.addRow("Kitapçık alt kümesi:", self.book_subset_combo)
+        wb_grid.addWidget(self.book_subset_combo, 0, 1)
 
+        wb_grid.addWidget(QLabel("Ciltleme:"), 1, 0)
+        bk_bot = QHBoxLayout()
+        bk_bot.setContentsMargins(0, 0, 0, 0)
+        bk_bot.setSpacing(8)
         self.book_bind_combo = QComboBox()
-        self.book_bind_combo.addItem("Sol ciltleme (Standart)", "left")
+        self.book_bind_combo.addItem("Sol ciltleme", "left")
         self.book_bind_combo.addItem("Sağ ciltleme", "right")
         self.book_bind_combo.currentIndexChanged.connect(self._schedule_refresh)
-        wb_lay.addRow("Ciltleme:", self.book_bind_combo)
+        bk_bot.addWidget(self.book_bind_combo, 1)
 
-        self.book_border_cb = QCheckBox("Sayfa kenarlığı çiz")
+        self.book_border_cb = QCheckBox("Kenarlık")
+        self.book_border_cb.setToolTip("Sayfa kenarlığını çiz")
         self.book_border_cb.toggled.connect(self._schedule_refresh)
-        wb_lay.addRow("", self.book_border_cb)
+        bk_bot.addWidget(self.book_border_cb)
+        wb_grid.addLayout(bk_bot, 1, 1)
+        wb_grid.setColumnStretch(1, 1)
         self.layout_stack.addWidget(w_book)
 
         l_sz.addWidget(self.layout_stack)
         left_lay.addWidget(c_sz)
 
-        # 4. Yönlendirme, Kağıt ve Kalite Kartı
-        c_or, l_or = self._make_card("Yönlendirme, Kağıt ve Baskı")
+        # 4. Yönlendirme, Arkalı-Önlü ve Zamanlama Kartı
+        c_or, l_or = self._make_card("Yönlendirme, Arkalı-Önlü ve Zamanlama")
         or_row = QHBoxLayout()
-        or_row.setSpacing(10)
+        or_row.setSpacing(12)
         self.orient_group = QButtonGroup(self)
         self.rb_or_auto = QRadioButton("Otomatik")
         self.rb_or_auto.setChecked(True)
@@ -1116,54 +1398,106 @@ class CustomPrintDialog(QDialog):
         or_row.addStretch()
         l_or.addLayout(or_row)
 
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(7)
-
-        grid.addWidget(QLabel("Kağıt boyutu:"), 0, 0)
-        self.paper_combo = QComboBox()
-        for key, (lbl, _, _, _) in PAPER_SIZES.items():
-            self.paper_combo.addItem(lbl, key)
-        self.paper_combo.currentIndexChanged.connect(self._schedule_refresh)
-        grid.addWidget(self.paper_combo, 0, 1)
-
-        grid.addWidget(QLabel("Kenar boşluğu:"), 1, 0)
-        self.margin_combo = QComboBox()
-        for key, (lbl, _) in MARGIN_PRESETS.items():
-            self.margin_combo.addItem(lbl, key)
-        self.margin_combo.currentIndexChanged.connect(self._schedule_refresh)
-        grid.addWidget(self.margin_combo, 1, 1)
-
-        grid.addWidget(QLabel("Arkalı-önlü:"), 2, 0)
+        dup_row = QHBoxLayout()
+        dup_row.setSpacing(8)
+        dup_row.addWidget(QLabel("İki yüzlü baskı:"))
         self.duplex_combo = QComboBox()
-        self.duplex_combo.addItem("Tek yüz", "none")
-        self.duplex_combo.addItem("İki yüz — Uzun kenardan çevir", "long")
-        self.duplex_combo.addItem("İki yüz — Kısa kenardan çevir", "short")
-        self.duplex_combo.currentIndexChanged.connect(self._schedule_refresh)
-        grid.addWidget(self.duplex_combo, 2, 1)
+        self.duplex_combo.addItem("Tek yüze yazdır", "none")
+        self.duplex_combo.addItem("İki yüze yazdır (Uzun kenardan çevir)", "long")
+        self.duplex_combo.addItem("İki yüze yazdır (Kısa kenardan çevir)", "short")
+        self.duplex_combo.currentIndexChanged.connect(self._on_advanced_option_changed)
+        dup_row.addWidget(self.duplex_combo, 1)
+        l_or.addLayout(dup_row)
 
-        grid.addWidget(QLabel("Baskı kalitesi:"), 3, 0)
-        self.dpi_combo = QComboBox()
-        self.dpi_combo.addItem("Taslak (150 DPI — Hızlı)", 150)
-        self.dpi_combo.addItem("Standart (300 DPI — Önerilen)", 300)
-        self.dpi_combo.addItem("Yüksek (600 DPI — Keskin)", 600)
-        self.dpi_combo.setCurrentIndex(1)
-        grid.addWidget(self.dpi_combo, 3, 1)
+        delay_row = QHBoxLayout()
+        delay_row.setSpacing(6)
+        self.delay_cb = QCheckBox("Sayfalar arası bekleme:")
+        self.delay_cb.setToolTip(
+            "Her sayfa yazıcıya gönderildikten sonra belirtilen süre bekler (eski yazıcılarda kağıdın arkasını çevirmek için)"
+        )
+        self.delay_cb.toggled.connect(self._on_delay_toggled)
+        delay_row.addWidget(self.delay_cb)
 
-        grid.addWidget(QLabel("İçerik:"), 4, 0)
-        self.annots_combo = QComboBox()
-        self.annots_combo.addItem("Belge ve İşaretlemeler", True)
-        self.annots_combo.addItem("Yalnızca Belge (Not/Çizim hariç)", False)
-        self.annots_combo.currentIndexChanged.connect(self._schedule_refresh)
-        grid.addWidget(self.annots_combo, 4, 1)
+        self.delay_spin = QSpinBox()
+        self.delay_spin.setRange(2, 60)
+        self.delay_spin.setValue(5)
+        self.delay_spin.setSuffix(" sn")
+        self.delay_spin.setFixedWidth(68)
+        self.delay_spin.setEnabled(False)
+        self.delay_spin.setToolTip("Sayfalar arası bekleme süresi (saniye)")
+        self.delay_spin.valueChanged.connect(lambda _v: self._update_summary())
+        delay_row.addWidget(self.delay_spin)
 
-        grid.setColumnStretch(1, 1)
-        l_or.addLayout(grid)
+        delay_note = QLabel("(elle çevirme)")
+        delay_note.setObjectName("printHintLabel")
+        delay_row.addWidget(delay_note)
+        delay_row.addStretch()
+        l_or.addLayout(delay_row)
         left_lay.addWidget(c_or)
 
+        # 5. Açılır-Kapanır "Diğer Yazdırma Seçenekleri" (Accordion)
+        adv_frame = QFrame()
+        adv_frame.setObjectName("printAdvancedBox")
+        adv_frame.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        adv_lay = QVBoxLayout(adv_frame)
+        adv_lay.setContentsMargins(10, 5, 10, 5)
+        adv_lay.setSpacing(5)
+
+        self.btn_advanced_toggle = QPushButton("▸ Diğer Yazdırma Seçenekleri")
+        self.btn_advanced_toggle.setObjectName("printAccordionBtn")
+        self.btn_advanced_toggle.setCheckable(True)
+        self.btn_advanced_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_advanced_toggle.toggled.connect(self._on_advanced_toggled)
+        adv_lay.addWidget(self.btn_advanced_toggle)
+
+        self.advanced_content = QWidget()
+        ag = QGridLayout(self.advanced_content)
+        ag.setContentsMargins(2, 3, 2, 2)
+        ag.setHorizontalSpacing(8)
+        ag.setVerticalSpacing(5)
+
+        ag.addWidget(QLabel("Kağıt:"), 0, 0)
+        self.paper_combo = QComboBox()
+        for key, (lbl, _, w_mm, h_mm) in PAPER_SIZES.items():
+            short_lbl = f"{key} ({int(round(w_mm))}×{int(round(h_mm))})"
+            self.paper_combo.addItem(short_lbl, key)
+            self.paper_combo.setItemData(self.paper_combo.count() - 1, lbl, Qt.ItemDataRole.ToolTipRole)
+        self.paper_combo.currentIndexChanged.connect(self._on_advanced_option_changed)
+        ag.addWidget(self.paper_combo, 0, 1)
+
+        ag.addWidget(QLabel("Kenar:"), 0, 2)
+        self.margin_combo = QComboBox()
+        for key, (lbl, mm) in MARGIN_PRESETS.items():
+            short_m = "Kenarlıksız" if mm <= 0 else f"{lbl.split(' ')[0]} ({int(mm)} mm)"
+            self.margin_combo.addItem(short_m, key)
+            self.margin_combo.setItemData(self.margin_combo.count() - 1, lbl, Qt.ItemDataRole.ToolTipRole)
+        self.margin_combo.currentIndexChanged.connect(self._on_advanced_option_changed)
+        ag.addWidget(self.margin_combo, 0, 3)
+
+        ag.addWidget(QLabel("Kalite:"), 1, 0)
+        self.dpi_combo = QComboBox()
+        self.dpi_combo.addItem("150 DPI", 150)
+        self.dpi_combo.addItem("300 DPI", 300)
+        self.dpi_combo.addItem("600 DPI", 600)
+        self.dpi_combo.setCurrentIndex(1)
+        self.dpi_combo.currentIndexChanged.connect(self._on_advanced_option_changed)
+        ag.addWidget(self.dpi_combo, 1, 1)
+
+        ag.addWidget(QLabel("İçerik:"), 1, 2)
+        self.annots_combo = QComboBox()
+        self.annots_combo.addItem("Belge + Notlar", True)
+        self.annots_combo.addItem("Yalnızca Belge", False)
+        self.annots_combo.currentIndexChanged.connect(self._on_advanced_option_changed)
+        ag.addWidget(self.annots_combo, 1, 3)
+
+        ag.setColumnStretch(1, 1)
+        ag.setColumnStretch(3, 1)
+        self.advanced_content.hide()
+        adv_lay.addWidget(self.advanced_content)
+        left_lay.addWidget(adv_frame)
+
         left_lay.addStretch()
-        scroll.setWidget(left_host)
-        body.addWidget(scroll)
+        body.addWidget(left_panel)
 
         # ---- SAĞ PANEL: Canlı Baskı Önizleme ----
         preview_panel = QFrame()
@@ -1199,33 +1533,40 @@ class CustomPrintDialog(QDialog):
         self.preview_canvas.scale_updated.connect(lambda _s: self._refresh_scale_label())
         pv_lay.addWidget(self.preview_canvas, 1)
 
-        # Alt gezinme + zoom çubuğu
+        # Alt gezinme + kaydırıcı + zoom çubuğu
         pv_footer = QFrame()
         pv_footer.setObjectName("printPreviewFooter")
         pvf_lay = QHBoxLayout(pv_footer)
         pvf_lay.setContentsMargins(10, 6, 10, 6)
-        pvf_lay.setSpacing(4)
+        pvf_lay.setSpacing(6)
 
         ic = self._colors["icon"]
         self.btn_first = self._make_icon_btn("first_page", "İlk Yaprak", lambda: self._go_sheet(0), ic)
         self.btn_prev = self._make_icon_btn("chevron_left", "Önceki Yaprak", lambda: self._step_sheet(-1), ic)
         self.sheet_pos_lbl = QLabel("1 / 1")
         self.sheet_pos_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.sheet_pos_lbl.setMinimumWidth(68)
+        self.sheet_pos_lbl.setMinimumWidth(58)
         self.sheet_pos_lbl.setStyleSheet("font-weight: 600; font-size: 12px;")
         self.btn_next = self._make_icon_btn("chevron_right", "Sonraki Yaprak", lambda: self._step_sheet(1), ic)
         self.btn_last = self._make_icon_btn("last_page", "Son Yaprak", lambda: self._go_sheet(len(self._sheets) - 1), ic)
+
+        self.sheet_slider = QSlider(Qt.Orientation.Horizontal)
+        self.sheet_slider.setObjectName("printPageSlider")
+        self.sheet_slider.setRange(0, 0)
+        self.sheet_slider.setMinimumWidth(80)
+        self.sheet_slider.valueChanged.connect(self._on_slider_moved)
 
         pvf_lay.addWidget(self.btn_first)
         pvf_lay.addWidget(self.btn_prev)
         pvf_lay.addWidget(self.sheet_pos_lbl)
         pvf_lay.addWidget(self.btn_next)
         pvf_lay.addWidget(self.btn_last)
+        pvf_lay.addWidget(self.sheet_slider, 1)
 
         self.sheet_detail_lbl = QLabel("")
         self.sheet_detail_lbl.setObjectName("mutedLabel")
-        self.sheet_detail_lbl.setContentsMargins(8, 0, 8, 0)
-        pvf_lay.addWidget(self.sheet_detail_lbl, 1)
+        self.sheet_detail_lbl.setContentsMargins(4, 0, 4, 0)
+        pvf_lay.addWidget(self.sheet_detail_lbl)
 
         self.btn_pv_out = self._make_icon_btn("zoom_out", "Önizlemeyi Uzaklaştır", lambda: self._zoom_preview(-0.15), ic)
         self.btn_pv_fit = QToolButton()
@@ -1324,6 +1665,9 @@ class CustomPrintDialog(QDialog):
         self.duplex_combo.setEnabled(not is_pdf)
         self.copies_spin.setEnabled(not is_pdf)
         self.collate_cb.setEnabled((not is_pdf) and self.copies_spin.value() > 1)
+        self.delay_cb.setEnabled(not is_pdf)
+        self.delay_spin.setEnabled((not is_pdf) and self.delay_cb.isChecked())
+        self.props_btn.setEnabled(not is_pdf)
         self.print_btn.setText("PDF Kaydet..." if is_pdf else "Yazdır")
 
         if is_pdf:
@@ -1359,6 +1703,7 @@ class CustomPrintDialog(QDialog):
             except Exception:
                 pass
         self.printer_info_lbl.setText(" • ".join(parts) if parts else "Yazdırmaya hazır")
+        self.printer_combo.setToolTip(self.printer_info_lbl.text())
 
     def _restore_saved_settings(self) -> None:
         if self.state_mgr is None:
@@ -1405,7 +1750,7 @@ class CustomPrintDialog(QDialog):
             self.nup_combo.setCurrentIndex(nup_idx)
         self.nup_cols_spin.setValue(int(saved.nup_cols))
         self.nup_rows_spin.setValue(int(saved.nup_rows))
-        self._nup_form.setRowVisible(self.nup_custom_box, saved.nup_preset == "custom")
+        self.nup_custom_box.setVisible(saved.nup_preset == "custom")
 
         ord_idx = self.nup_order_combo.findData(saved.nup_order)
         if ord_idx >= 0:
@@ -1442,6 +1787,8 @@ class CustomPrintDialog(QDialog):
         a_idx = self.annots_combo.findData(bool(saved.include_annots))
         if a_idx >= 0:
             self.annots_combo.setCurrentIndex(a_idx)
+        self.delay_cb.setChecked(bool(saved.page_delay_enabled))
+        self.delay_spin.setValue(int(saved.page_delay_seconds))
         self._update_printer_capabilities()
 
     def current_settings(self) -> PrintSettings:
@@ -1507,11 +1854,80 @@ class CustomPrintDialog(QDialog):
             duplex=str(self.duplex_combo.currentData() or "none") if self.duplex_combo.isEnabled() else "none",
             dpi=int(self.dpi_combo.currentData() or 300),
             include_annots=bool(self.annots_combo.currentData()),
+            page_delay_enabled=bool(self.delay_cb.isChecked()) and self.delay_cb.isEnabled(),
+            page_delay_seconds=int(self.delay_spin.value()),
         )
 
     # ------------------------------------------------------------------
     # Etkileşim & Canlı Önizleme Güncelleme
     # ------------------------------------------------------------------
+    def _adjust_height_for_expandables(self) -> None:
+        if self._building:
+            return
+        self.layout().activate()
+        needed_h = self.sizeHint().height()
+        screen = self.screen() or QApplication.primaryScreen()
+        max_h = int(screen.availableGeometry().height() * 0.92) if screen is not None else 760
+        if needed_h > self.height():
+            self.resize(self.width(), min(needed_h, max_h))
+        elif (
+            not self.btn_advanced_toggle.isChecked()
+            and not self.btn_page_more.isChecked()
+            and self.height() > self._compact_height
+        ):
+            self.resize(self.width(), max(self._compact_height, needed_h))
+
+    def _on_page_more_toggled(self, expanded: bool) -> None:
+        self.page_more_box.setVisible(expanded)
+        self._update_toggle_summaries()
+        self._adjust_height_for_expandables()
+
+    def _on_subset_or_reverse_changed(self) -> None:
+        self._update_toggle_summaries()
+        self._schedule_refresh()
+
+    def _on_advanced_toggled(self, expanded: bool) -> None:
+        self.advanced_content.setVisible(expanded)
+        self._update_toggle_summaries()
+        self._adjust_height_for_expandables()
+
+    def _on_advanced_option_changed(self) -> None:
+        self._update_toggle_summaries()
+        self._schedule_refresh()
+
+    def _on_delay_toggled(self, checked: bool) -> None:
+        self.delay_spin.setEnabled(checked and self.delay_cb.isEnabled())
+        self._update_summary()
+
+    def _update_toggle_summaries(self) -> None:
+        # Alt küme & ters sıra özet başlığı
+        arrow_pg = "▾" if self.btn_page_more.isChecked() else "▸"
+        sub = str(self.subset_combo.currentData() or "all")
+        rev = self.reverse_cb.isChecked()
+        extras: list[str] = []
+        if sub == "odd":
+            extras.append("Tek sayfalar")
+        elif sub == "even":
+            extras.append("Çift sayfalar")
+        if rev:
+            extras.append("Ters sıra")
+        if extras:
+            self.btn_page_more.setText(f"{arrow_pg} Alt küme ve sıralama ({', '.join(extras)})")
+        else:
+            self.btn_page_more.setText(f"{arrow_pg} Alt küme ve sıralama (Tek/Çift, Ters sıra)")
+
+        # Diğer yazdırma seçenekleri özet başlığı
+        arrow_adv = "▾" if self.btn_advanced_toggle.isChecked() else "▸"
+        paper_key = str(self.paper_combo.currentData() or "A4")
+        margin_mm = MARGIN_PRESETS.get(str(self.margin_combo.currentData() or "default"), MARGIN_PRESETS["default"])[1]
+        dpi = int(self.dpi_combo.currentData() or 300)
+        ann_txt = " • Notlar hariç" if not bool(self.annots_combo.currentData()) else ""
+        self.btn_advanced_toggle.setText(
+            f"{arrow_adv} Diğer Yazdırma Seçenekleri ({paper_key} • {int(margin_mm)} mm • {dpi} DPI{ann_txt})"
+        )
+
+    def _on_slider_moved(self, idx: int) -> None:
+        self._go_sheet(idx)
     def _schedule_refresh(self) -> None:
         if self._building:
             return
@@ -1519,6 +1935,7 @@ class CustomPrintDialog(QDialog):
 
     def _on_printer_changed(self) -> None:
         self._update_printer_capabilities()
+        self._update_toggle_summaries()
         self._schedule_refresh()
 
     def _on_copies_changed(self, val: int) -> None:
@@ -1545,7 +1962,7 @@ class CustomPrintDialog(QDialog):
 
     def _on_nup_preset_changed(self) -> None:
         is_custom = str(self.nup_combo.currentData()) == "custom"
-        self._nup_form.setRowVisible(self.nup_custom_box, is_custom)
+        self.nup_custom_box.setVisible(is_custom)
         self._schedule_refresh()
 
     def _rebuild_plan_and_preview(self) -> None:
@@ -1602,6 +2019,11 @@ class CustomPrintDialog(QDialog):
             self.pv_scale_lbl.setText("")
             self.sheet_pos_lbl.setText("0 / 0")
             self.sheet_detail_lbl.setText("")
+            self.sheet_slider.blockSignals(True)
+            self.sheet_slider.setRange(0, 0)
+            self.sheet_slider.setValue(0)
+            self.sheet_slider.setEnabled(False)
+            self.sheet_slider.blockSignals(False)
             for btn in (self.btn_first, self.btn_prev, self.btn_next, self.btn_last):
                 btn.setEnabled(False)
             return
@@ -1615,6 +2037,12 @@ class CustomPrintDialog(QDialog):
         self.pv_sheet_lbl.setText(f"{total} yaprak ({len(self._selected_pages)} sayfa)")
         self.sheet_pos_lbl.setText(f"{self._current_sheet_idx + 1} / {total}")
         self.sheet_detail_lbl.setText(sheet.label)
+
+        self.sheet_slider.blockSignals(True)
+        self.sheet_slider.setRange(0, max(0, total - 1))
+        self.sheet_slider.setValue(self._current_sheet_idx)
+        self.sheet_slider.setEnabled(total > 1)
+        self.sheet_slider.blockSignals(False)
 
         self.btn_first.setEnabled(self._current_sheet_idx > 0)
         self.btn_prev.setEnabled(self._current_sheet_idx > 0)
@@ -1636,8 +2064,9 @@ class CustomPrintDialog(QDialog):
         if settings.duplex in ("long", "short"):
             paper_sheets = (total_sheets + 1) // 2
         total_paper = paper_sheets * max(1, settings.copies)
+        delay_note = f" • {settings.page_delay_seconds} sn arayla" if settings.page_delay_enabled else ""
         self.summary_lbl.setText(
-            f"Tahmini kağıt: {total_paper} yaprak ({len(self._selected_pages)} sayfa × {settings.copies} kopya)"
+            f"Tahmini kağıt: {total_paper} yaprak ({len(self._selected_pages)} sayfa × {settings.copies} kopya){delay_note}"
         )
 
     def _go_sheet(self, idx: int) -> None:

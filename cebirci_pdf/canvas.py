@@ -616,6 +616,10 @@ class PdfCanvasWidget(QWidget):
     zoom_changed = pyqtSignal(float)
     status_message = pyqtSignal(str)
     page_jump_requested = pyqtSignal(int)
+    rotate_page_requested = pyqtSignal(int, int)
+    delete_page_requested = pyqtSignal(int)
+    duplicate_page_requested = pyqtSignal(int)
+    insert_blank_requested = pyqtSignal(int)
 
     def __init__(self, scroll_area: PdfScrollArea) -> None:
         super().__init__(scroll_area)
@@ -2265,10 +2269,9 @@ class PdfCanvasWidget(QWidget):
         self.status_message.emit("Resim çoğaltıldı.")
         return True
 
-    def export_selected_image(self) -> None:
-        if self.engine is None or self._selected_image is None:
+    def export_image_item(self, img_item: ImageItem) -> None:
+        if self.engine is None:
             return
-        _, img_item = self._selected_image
         out_path, _ = QFileDialog.getSaveFileName(self, "Resmi Kaydet", "resim.png", "PNG Resmi (*.png)")
         if not out_path:
             return
@@ -2276,6 +2279,27 @@ class PdfCanvasWidget(QWidget):
             out_path += ".png"
         self.engine.export_single_image(img_item.xref, out_path, smask=img_item.smask)
         self.status_message.emit("Resim PNG olarak kaydedildi.")
+
+    def copy_image_item(self, img_item: ImageItem) -> bool:
+        if self.engine is None:
+            return False
+        try:
+            pix = self.engine._extract_image_pixmap(img_item.xref, smask=img_item.smask)
+            qimg = QImage.fromData(pix.tobytes("png"), "PNG")
+            if qimg.isNull():
+                return False
+            QApplication.clipboard().setImage(qimg)
+            self.status_message.emit("Resim panoya kopyalandı.")
+            return True
+        except Exception as exc:
+            self.status_message.emit(f"Resim kopyalanamadı: {exc}")
+            return False
+
+    def export_selected_image(self) -> None:
+        if self.engine is None or self._selected_image is None:
+            return
+        _, img_item = self._selected_image
+        self.export_image_item(img_item)
 
     def paste_clipboard_image(self) -> bool:
         if self.engine is None:
@@ -2414,17 +2438,101 @@ class PdfCanvasWidget(QWidget):
         self.status_message.emit("Bu sayfada kopyalanacak metin bulunamadı.")
         return False
 
-    def _handle_context_menu(self, event: QMouseEvent) -> None:
+    def _image_at_pos(self, pos: QPointF) -> tuple[PageLayout, ImageItem] | None:
+        if self.engine is None:
+            return None
+        if self._selected_image is not None:
+            p_idx, img_item = self._selected_image
+            lay = self.layout_for_page(p_idx)
+            if lay is not None:
+                cur_rect = self._image_live_rect or img_item.rect
+                if self._pdf_to_widget_rect(lay, cur_rect).contains(pos):
+                    return lay, img_item
+        hit = self._hit_test_page(pos)
+        if hit is None:
+            return None
+        lay, pdf_pt = hit
+        for img in reversed(self._get_images(lay.page_idx)):
+            if img.rect.contains(pdf_pt):
+                return lay, img
+        return None
+
+    def _annot_at_pos(self, pos: QPointF) -> tuple[PageLayout, AnnotItem] | None:
+        if self.engine is None:
+            return None
+        if self._selected_annot is not None:
+            p_idx, ann_item = self._selected_annot
+            lay = self.layout_for_page(p_idx)
+            if lay is not None:
+                cur_rect = self._annot_live_rect or ann_item.rect
+                if self._pdf_to_widget_rect(lay, cur_rect).adjusted(-4, -4, 4, 4).contains(pos):
+                    return lay, ann_item
+        hit = self._hit_test_page(pos)
+        if hit is None:
+            return None
+        lay, pdf_pt = hit
+        for ann in reversed(self._get_annots(lay.page_idx)):
+            if fitz.Rect(ann.rect.x0 - 4.0, ann.rect.y0 - 4.0, ann.rect.x1 + 4.0, ann.rect.y1 + 4.0).contains(pdf_pt):
+                return lay, ann
+        return None
+
+    def _insert_text_at(self, lay: PageLayout, pdf_pt: fitz.Point) -> None:
         if self.engine is None:
             return
+        pw = lay.rect.width() / max(0.01, lay.scale)
+        x0 = max(6.0, min(pdf_pt.x, max(6.0, pw - 90.0)))
+        new_rect = fitz.Rect(x0, pdf_pt.y, min(x0 + 220.0, pw - 10.0), pdf_pt.y + 44.0)
+        self._open_inline_editor(lay, TextItem(new_rect, "", 13.0, self.tool_color), is_new=True)
+
+    def _insert_image_at(self, lay: PageLayout, pdf_pt: fitz.Point) -> None:
+        if self.engine is None:
+            return
+        img_path, _ = QFileDialog.getOpenFileName(
+            self, "Resim Seç", "", "Resimler (*.png *.jpg *.jpeg *.webp *.bmp)"
+        )
+        if not img_path:
+            return
+        try:
+            pw, ph = self.engine.page_size(lay.page_idx)
+            w = min(220.0, max(40.0, pw - pdf_pt.x - 10.0))
+            h = min(160.0, max(40.0, ph - pdf_pt.y - 10.0))
+            target = fitz.Rect(pdf_pt.x, pdf_pt.y, pdf_pt.x + w, pdf_pt.y + h)
+            self.engine.insert_new_image(lay.page_idx, target, img_path)
+            self.invalidate_overlays()
+            self.document_modified.emit()
+            self.status_message.emit("Resim sayfaya eklendi.")
+        except Exception as exc:
+            self.status_message.emit(f"Resim eklenemedi: {exc}")
+
+    def _build_context_menu(self, pos: QPointF) -> QMenu | None:
+        if self.engine is None or self.engine.page_count <= 0:
+            return None
+
         menu = QMenu(self)
+        ic = self._icon_color
+        img_hit = self._image_at_pos(pos)
+
+        # ---- OKUMA MODU ----
         if not self.edit_mode:
+            if img_hit is not None:
+                _, img_item = img_hit
+                act_save_img = QAction(get_icon("save", ic, 16), "Resmi Kaydet (PNG)...", self)
+                act_save_img.triggered.connect(lambda _c=False, it=img_item: self.export_image_item(it))
+                menu.addAction(act_save_img)
+
+                act_copy_img = QAction(get_icon("copy", ic, 16), "Resmi Kopyala", self)
+                act_copy_img.triggered.connect(lambda _c=False, it=img_item: self.copy_image_item(it))
+                menu.addAction(act_copy_img)
+
+                if self.has_text_selection():
+                    menu.addSeparator()
+
             if self.has_text_selection():
-                act_copy = QAction(get_icon("copy", self._icon_color, 16), "Kopyala\tCtrl+C", self)
+                act_copy = QAction(get_icon("copy", ic, 16), "Kopyala\tCtrl+C", self)
                 act_copy.triggered.connect(self.copy_selected_text)
                 menu.addAction(act_copy)
 
-                act_hl = QAction(get_icon("highlight", self._icon_color, 16), "Seçili Alanı Vurgula", self)
+                act_hl = QAction(get_icon("highlight", ic, 16), "Seçili Alanı Vurgula", self)
                 act_hl.triggered.connect(self._highlight_selection)
                 menu.addAction(act_hl)
 
@@ -2437,26 +2545,116 @@ class PdfCanvasWidget(QWidget):
                 act_desel = QAction("Seçimi Temizle\tCtrl+Shift+A", self)
                 act_desel.triggered.connect(self.clear_read_selection)
                 menu.addAction(act_desel)
-            else:
+            elif img_hit is None:
                 act_all = QAction("Tümünü Seç\tCtrl+A", self)
                 act_all.triggered.connect(self.select_all_text)
                 menu.addAction(act_all)
-            menu.exec(event.globalPosition().toPoint())
-        elif self.edit_mode and self._selected_image is not None:
-            act_rot = QAction("Resmi 90° Döndür", self)
+            return menu
+
+        # ---- DÜZENLEME MODU ----
+        # 1. Resim üzerine sağ tık (seçili olmasa bile doğrudan seç ve menüyü göster)
+        if img_hit is not None:
+            lay, img_item = img_hit
+            self._close_inline_editor()
+            self._selected_annot = None
+            self._annot_live_rect = None
+            self.annot_bar.hide()
+            self._selected_image = (lay.page_idx, img_item)
+            self._image_live_rect = fitz.Rect(img_item.rect)
+            self._reposition_image_bar()
+            self.update()
+
+            act_save_img = QAction(get_icon("save", ic, 16), "Resmi Kaydet (PNG)...", self)
+            act_save_img.triggered.connect(self.export_selected_image)
+            menu.addAction(act_save_img)
+
+            act_copy_img = QAction(get_icon("copy", ic, 16), "Resmi Kopyala", self)
+            act_copy_img.triggered.connect(lambda _c=False, it=img_item: self.copy_image_item(it))
+            menu.addAction(act_copy_img)
+
+            menu.addSeparator()
+
+            act_rot = QAction(get_icon("rotate", ic, 16), "Resmi 90° Döndür", self)
             act_rot.triggered.connect(self.rotate_selected_image)
             menu.addAction(act_rot)
-            act_dup = QAction("Resmi Çoğalt (Ctrl+D)", self)
+
+            act_rep = QAction(get_icon("replace", ic, 16), "Resmi Değiştir...", self)
+            act_rep.triggered.connect(self.replace_selected_image)
+            menu.addAction(act_rep)
+
+            act_dup = QAction(get_icon("duplicate", ic, 16), "Resmi Çoğalt (Ctrl+D)", self)
             act_dup.triggered.connect(self.duplicate_selected_image)
             menu.addAction(act_dup)
-            act_del = QAction("Seçili Resmi Sil (Del)", self)
+
+            menu.addSeparator()
+
+            act_del = QAction(get_icon("trash", "#f05252", 16), "Resmi Sil (Del)", self)
             act_del.triggered.connect(self.delete_selected_image)
             menu.addAction(act_del)
-            menu.exec(event.globalPosition().toPoint())
-        elif self.edit_mode and self._selected_annot is not None:
-            act_del_a = QAction("Seçili Nesneyi Sil (Del)", self)
+            return menu
+
+        # 2. Açıklama / şekil üzerine sağ tık
+        ann_hit = self._annot_at_pos(pos)
+        if ann_hit is not None:
+            lay, ann_item = ann_hit
+            self._close_inline_editor()
+            self._selected_image = None
+            self._image_live_rect = None
+            self.image_bar.hide()
+            self._selected_annot = (lay.page_idx, ann_item)
+            self._annot_live_rect = fitz.Rect(ann_item.rect)
+            self._reposition_annot_bar()
+            self.update()
+
+            act_del_a = QAction(get_icon("trash", "#f05252", 16), "Seçili Nesneyi Sil (Del)", self)
             act_del_a.triggered.connect(self.delete_selected_annot)
             menu.addAction(act_del_a)
+            return menu
+
+        # 3. Boş alan / sayfa üzeri: Kompakt Sayfa + Hızlı Ekleme menüsü
+        hit = self._hit_test_page(pos)
+        target_page = hit[0].page_idx if hit is not None else max(0, min(self.current_page, self.engine.page_count - 1))
+
+        if hit is not None:
+            lay, pdf_pt = hit
+            act_add_txt = QAction(get_icon("add_text", ic, 16), "Metin Ekle", self)
+            act_add_txt.triggered.connect(lambda _c=False, l=lay, p=pdf_pt: self._insert_text_at(l, p))
+            menu.addAction(act_add_txt)
+
+            act_add_img = QAction(get_icon("add_image", ic, 16), "Resim Ekle...", self)
+            act_add_img.triggered.connect(lambda _c=False, l=lay, p=pdf_pt: self._insert_image_at(l, p))
+            menu.addAction(act_add_img)
+
+            menu.addSeparator()
+
+        act_rot_r = QAction(get_icon("rotate", ic, 16), "Sayfayı 90° Sağa Döndür", self)
+        act_rot_r.triggered.connect(lambda _c=False, p=target_page: self.rotate_page_requested.emit(p, 90))
+        menu.addAction(act_rot_r)
+
+        act_rot_l = QAction(get_icon("rotate", ic, 16), "Sayfayı 90° Sola Döndür", self)
+        act_rot_l.triggered.connect(lambda _c=False, p=target_page: self.rotate_page_requested.emit(p, -90))
+        menu.addAction(act_rot_l)
+
+        menu.addSeparator()
+
+        act_blank = QAction(get_icon("plus", ic, 16), "Boş Sayfa Ekle", self)
+        act_blank.triggered.connect(lambda _c=False, p=target_page: self.insert_blank_requested.emit(p))
+        menu.addAction(act_blank)
+
+        act_dup_p = QAction(get_icon("duplicate", ic, 16), "Sayfayı Çoğalt", self)
+        act_dup_p.triggered.connect(lambda _c=False, p=target_page: self.duplicate_page_requested.emit(p))
+        menu.addAction(act_dup_p)
+
+        act_del_p = QAction(get_icon("trash", "#f05252", 16), "Sayfayı Sil", self)
+        act_del_p.setEnabled(self.engine.page_count > 1)
+        act_del_p.triggered.connect(lambda _c=False, p=target_page: self.delete_page_requested.emit(p))
+        menu.addAction(act_del_p)
+
+        return menu
+
+    def _handle_context_menu(self, event: QMouseEvent) -> None:
+        menu = self._build_context_menu(event.position())
+        if menu is not None and not menu.isEmpty():
             menu.exec(event.globalPosition().toPoint())
 
     def _highlight_selection(self) -> None:

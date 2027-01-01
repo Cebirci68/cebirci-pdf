@@ -254,6 +254,10 @@ class PdfDocumentTab(QWidget):
         self.canvas.zoom_changed.connect(lambda _z: self.state_changed.emit())
         self.canvas.status_message.connect(self.status_message.emit)
         self.canvas.page_jump_requested.connect(self.go_to_page)
+        self.canvas.rotate_page_requested.connect(self._rotate_page)
+        self.canvas.delete_page_requested.connect(self._delete_page)
+        self.canvas.duplicate_page_requested.connect(self._duplicate_page)
+        self.canvas.insert_blank_requested.connect(self._insert_blank_page)
 
         self.find_bar.search_requested.connect(self._run_search)
         self.find_bar.next_requested.connect(lambda: self._step_search(1))
@@ -839,6 +843,19 @@ class MainWindow(QMainWindow):
         self.tabs.tabCloseRequested.connect(self._close_tab)
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
+        # Sekmeler çubuğunun en sol başında sabit yan panel aç/kapa düğmesi
+        self.tab_sidebar_btn = QToolButton()
+        self.tab_sidebar_btn.setObjectName("tabSidebarToggleBtn")
+        self.tab_sidebar_btn.setCheckable(True)
+        self.tab_sidebar_btn.setAutoRaise(False)
+        self.tab_sidebar_btn.setFixedSize(40, 34)
+        self.tab_sidebar_btn.setIconSize(QSize(20, 20))
+        self.tab_sidebar_btn.setToolTip("Kenar Çubuğunu Aç / Kapat (F9)")
+        self.tab_sidebar_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.tab_sidebar_btn.clicked.connect(self._toggle_sidebar)
+        self._icon_buttons.append((self.tab_sidebar_btn, "sidebar", 20))
+        self.tabs.setCornerWidget(self.tab_sidebar_btn, Qt.Corner.TopLeftCorner)
+
         self.stack.addWidget(self.tabs)
         self._central_layout.addWidget(self.stack, 1)
 
@@ -1277,9 +1294,12 @@ class MainWindow(QMainWindow):
         ):
             w.setEnabled(has_doc)
 
+        self.tab_sidebar_btn.setEnabled(has_doc)
         if self.act_sidebar is not None:
             self.act_sidebar.setEnabled(has_doc)
         if not tab:
+            self.tab_sidebar_btn.setChecked(False)
+            self.tab_sidebar_btn.setToolTip("Kenar Çubuğunu Aç / Kapat (F9)")
             if self.act_sidebar is not None:
                 self.act_sidebar.setChecked(False)
             self.page_input.setText("0")
@@ -1288,8 +1308,11 @@ class MainWindow(QMainWindow):
             return
 
         self.setWindowTitle(f"{os.path.basename(tab.engine.path)} — {APP_NAME}")
+        sb_vis = tab.sidebar.isVisible()
+        self.tab_sidebar_btn.setChecked(sb_vis)
+        self.tab_sidebar_btn.setToolTip("Kenar Çubuğunu Gizle (F9)" if sb_vis else "Kenar Çubuğunu Göster (F9)")
         if self.act_sidebar is not None:
-            self.act_sidebar.setChecked(tab.sidebar.isVisible())
+            self.act_sidebar.setChecked(sb_vis)
         self.save_btn.setEnabled(tab.engine.dirty)
         self.undo_btn.setEnabled(tab.engine.can_undo)
         self.redo_btn.setEnabled(tab.engine.can_redo)

@@ -236,15 +236,82 @@ def run_ui_tests() -> None:
             tab.canvas.clear_read_selection()
             assert not tab.canvas.has_text_selection()
 
-            # 8c. Kenar çubuğu kapat (kırmızı X) ve menü/F9 ile geri aç
+            # 8c. Sekme çubuğu sol başındaki sabit yan panel aç/kapa düğmesi testi
+            assert win.tabs.cornerWidget(Qt.Corner.TopLeftCorner) is win.tab_sidebar_btn
             assert tab.sidebar.isVisible()
-            tab.sidebar.toggle_btn.click()
+            assert win.tab_sidebar_btn.isChecked()
+            win.tab_sidebar_btn.click()
             QTest.qWait(60)
             assert not tab.sidebar.isVisible()
+            assert not win.tab_sidebar_btn.isChecked()
             snap("04b_sidebar_hidden")
-            win._toggle_sidebar()
+            win.tab_sidebar_btn.click()
             QTest.qWait(60)
             assert tab.sidebar.isVisible()
+            assert win.tab_sidebar_btn.isChecked()
+
+            # 8d. Sağ tık bağlam menüleri (Okuma modunda resim + Düzenleme modunda resim ve boş alan)
+            # Not: 6. adımda sayfa 0 -> sayfa 2'ye taşındığı için gömülü resim sayfa 2'dedir
+            img_page = next(i for i in range(tab.engine.page_count) if tab.canvas._get_images(i))
+            tab.go_to_page(img_page)
+            QTest.qWait(40)
+            lay_ctx = tab.canvas.layout_for_page(img_page)
+            assert lay_ctx is not None
+            imgs_p = tab.canvas._get_images(img_page)
+            assert len(imgs_p) > 0
+            img_center = tab.canvas._pdf_to_widget_rect(lay_ctx, imgs_p[0].rect).center()
+            # Okuma modunda resme sağ tık -> Resmi Kaydet ve Resmi Kopyala
+            read_img_menu = tab.canvas._build_context_menu(img_center)
+            assert read_img_menu is not None
+            read_img_labels = [a.text() for a in read_img_menu.actions() if not a.isSeparator()]
+            assert "Resmi Kaydet (PNG)..." in read_img_labels
+            assert "Resmi Kopyala" in read_img_labels
+            assert tab.canvas.copy_image_item(imgs_p[0]) is True
+            assert not app.clipboard().image().isNull()
+
+            # Düzenleme modunda seçili olmayan resme sağ tık
+            win.edit_toggle_btn.setChecked(True)
+            QTest.qWait(40)
+            tab.canvas._selected_image = None
+            edit_img_menu = tab.canvas._build_context_menu(img_center)
+            assert edit_img_menu is not None
+            edit_img_labels = [a.text() for a in edit_img_menu.actions() if not a.isSeparator()]
+            for expected_lbl in (
+                "Resmi Kaydet (PNG)...",
+                "Resmi Kopyala",
+                "Resmi 90° Döndür",
+                "Resmi Değiştir...",
+                "Resmi Çoğalt (Ctrl+D)",
+                "Resmi Sil (Del)",
+            ):
+                assert expected_lbl in edit_img_labels, f"Eksik resim menüsü öğesi: {expected_lbl}"
+            assert tab.canvas._selected_image is not None
+
+            # Düzenleme modunda boş bir yere sağ tık -> kompakt sayfa + ekleme menüsü
+            blank_pt = QPointF(lay_ctx.rect.right() - 25.0, lay_ctx.rect.bottom() - 25.0)
+            blank_menu = tab.canvas._build_context_menu(blank_pt)
+            assert blank_menu is not None
+            blank_labels = [a.text() for a in blank_menu.actions() if not a.isSeparator()]
+            for expected_lbl in (
+                "Metin Ekle",
+                "Resim Ekle...",
+                "Sayfayı 90° Sağa Döndür",
+                "Sayfayı 90° Sola Döndür",
+                "Boş Sayfa Ekle",
+                "Sayfayı Çoğalt",
+                "Sayfayı Sil",
+            ):
+                assert expected_lbl in blank_labels, f"Eksik boş alan menüsü öğesi: {expected_lbl}"
+            rot_before = tab.engine.doc[img_page].rotation
+            for act in blank_menu.actions():
+                if act.text() == "Sayfayı 90° Sağa Döndür":
+                    act.trigger()
+                    break
+            QTest.qWait(40)
+            assert tab.engine.doc[img_page].rotation == (rot_before + 90) % 360
+            win._undo()
+            QTest.qWait(40)
+            win.edit_toggle_btn.setChecked(False)
 
             # 9b. Ardışık güncelleme denetimi (QThread silinmiş nesne çökme regresyon testi)
             import cebirci_pdf.updater as updater_mod
@@ -318,13 +385,39 @@ def run_ui_tests() -> None:
             assert book_sheets[0].cells == [None, 0]
             assert book_sheets[3].cells == [3, 4]
 
-            # Özel yazdırma diyaloğu etkileşim ve önizleme testi
+            # Özel yazdırma diyaloğu etkileşim, kaydırmasız düzen, katlanabilir bölüm ve önizleme testi
+            from PyQt6.QtWidgets import QScrollArea
+
             pr_dlg = CustomPrintDialog(
                 t_pr.engine, current_page=1, state_mgr=win.state_mgr, theme_name="dark", parent=win
             )
             pr_dlg.show()
             QTest.qWait(120)
+            assert len(pr_dlg.findChildren(QScrollArea)) == 0, "Sol panelde kaydırma alanı olmamalı"
+            assert pr_dlg._colors["bg"] == "#2b2f36"
+            assert not pr_dlg.advanced_content.isVisible()
+            assert not pr_dlg.page_more_box.isVisible()
+            assert pr_dlg.delay_spin.value() == 5
             assert pr_dlg.sheet_pos_lbl.text() == "1 / 5"
+
+            # Slider ile yaprak değiştirme
+            pr_dlg.sheet_slider.setValue(2)
+            assert pr_dlg.sheet_pos_lbl.text() == "3 / 5"
+            pr_dlg.sheet_slider.setValue(0)
+
+            # Katlanabilir bölümleri aç/kapa ve görsel kaydet
+            if shots_dir is not None:
+                app.processEvents()
+                pr_dlg.grab().save(str(shots_dir / "06_print_dark_compact.png"))
+
+            pr_dlg.btn_page_more.click()
+            assert pr_dlg.page_more_box.isVisible()
+            pr_dlg.btn_advanced_toggle.click()
+            assert pr_dlg.advanced_content.isVisible()
+            if shots_dir is not None:
+                app.processEvents()
+                pr_dlg.grab().save(str(shots_dir / "07_print_dark_expanded.png"))
+
             pr_dlg.rb_custom.setChecked(True)
             pr_dlg.range_edit.setText("1-4")
             pr_dlg.subset_combo.setCurrentIndex(pr_dlg.subset_combo.findData("odd"))
@@ -335,8 +428,26 @@ def run_ui_tests() -> None:
             assert len(pr_dlg._sheets) == 1
             pr_dlg.gray_cb.setChecked(True)
             pr_dlg._rebuild_plan_and_preview()
+
+            # PrintSettings aralıklı yazdırma kalıcılık doğrulaması
+            st_delay = PrintSettings(page_delay_enabled=True, page_delay_seconds=7)
+            restored_delay = PrintSettings.from_persisted_dict(st_delay.to_persisted_dict())
+            assert restored_delay.page_delay_enabled is True
+            assert restored_delay.page_delay_seconds == 7
+
             pr_dlg.grab()  # paintEvent + preview_canvas render doğrulaması
             pr_dlg.close()
+
+            # Açık temalı yazdırma penceresi doğrulaması
+            pr_dlg_light = CustomPrintDialog(
+                t_pr.engine, current_page=0, state_mgr=win.state_mgr, theme_name="light", parent=win
+            )
+            pr_dlg_light.show()
+            QTest.qWait(80)
+            if shots_dir is not None:
+                app.processEvents()
+                pr_dlg_light.grab().save(str(shots_dir / "08_print_light.png"))
+            pr_dlg_light.close()
 
             # Sanal PDF yazıcısı ile gerçek PDF dosyası üretimi
             out_print_pdf = tmp_dir / "yazdirma_cikti.pdf"
